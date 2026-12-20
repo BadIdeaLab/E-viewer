@@ -1,0 +1,71 @@
+// Keep all positions relative to the section document. Never persist a
+// scrollTop: it changes when an earlier chapter is measured or evicted.
+export const adjacent = (sections, index, step) => {
+    for (let i = index + step; i >= 0 && i < sections.length; i += step)
+        if (sections[i].linear !== 'no') return i
+    return -1
+}
+
+export const windowIndices = (sections, index, direction) =>
+    [index, adjacent(sections, index, direction), adjacent(sections, index, -direction)]
+        .filter(i => i >= 0)
+
+const firstLine = (doc, node, y) => {
+    const range = doc.createRange()
+    range.selectNodeContents(node)
+    const rects = range.getClientRects()
+    if (!Array.from(rects).some(r => r.height && r.bottom > y)) return
+    // Find the first character on this line, including when the paragraph
+    // spans several screens. A collapsed range alone has no rect in WebKit.
+    let low = 0, high = node.length
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        range.setStart(node, mid)
+        range.setEnd(node, mid + 1)
+        if (range.getBoundingClientRect().bottom <= y) low = mid + 1
+        else high = mid
+    }
+    if (low === node.length) return
+    range.setStart(node, low)
+    range.collapse(true)
+    return range
+}
+
+// Skip whole offscreen subtrees. No markers are inserted in the spine DOM:
+// those would invalidate CFIs produced by the paginated reader.
+export const visibleRange = (doc, y) => {
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+            if (node.nodeType === 3)
+                return node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+            if (node.matches('script,style,template,head')) return NodeFilter.FILTER_REJECT
+            const rect = node.getBoundingClientRect()
+            if (rect.height && rect.bottom <= y) return NodeFilter.FILTER_REJECT
+            if (rect.height && node.matches('img,svg,video')) return NodeFilter.FILTER_ACCEPT
+            return NodeFilter.FILTER_SKIP
+        },
+    })
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeType === 3) {
+            const range = firstLine(doc, node, y)
+            if (range) return range
+        } else {
+            const range = doc.createRange()
+            range.setStart(node, 0)
+            range.collapse(true)
+            return range
+        }
+    }
+}
+
+export const anchorTop = anchor => {
+    if (!anchor) return 0
+    if (anchor.nodeType === 1) return anchor.getBoundingClientRect().top
+    const node = anchor.startContainer
+    if (!node) return 0
+    if (node.nodeType === 1) return node.getBoundingClientRect().top
+    const range = anchor.cloneRange()
+    range.collapse(true)
+    if (node.length > range.startOffset) range.setEnd(node, range.startOffset + 1)
+    return range.getClientRects()[0]?.top ?? node.parentElement.getBoundingClientRect().top
+}

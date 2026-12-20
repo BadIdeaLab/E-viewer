@@ -1,0 +1,28 @@
+# Local agent instructions and workspace state
+AGENTS.md
+CLAUDE.md
+/.codex/
+/.claude/
+
+# Local planning documents and phase tracking
+/docs/
+/phase-index.md
+/phase.md
+/phase/
+/phases/
+
+# Flutter / Dart generated state
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+coverage/
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+*.epub
+*.sqlite*
+*.p12
+*.mobileprovision

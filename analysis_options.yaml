@@ -1,0 +1,6 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    # The core has a separate package configuration and test suite.
+    - packages/**

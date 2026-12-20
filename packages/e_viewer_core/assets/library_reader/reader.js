@@ -1,0 +1,253 @@
+// Host page for the EPUB reader. Runs inside the app's WebView and is driven
+// from Dart through `window.reader`; everything it has to say goes back
+// through the `ReaderBridge` channel as JSON.
+import './compatibility.js'
+import '../foliate/view.js'
+import { configureZipDecompression } from './compression.js'
+import { attachIllustrationMargins, attachReaderGestures } from './gestures.js'
+import { markSingleImageDocument, singleImageCSS } from './illustrations.js'
+import { ContinuousReader } from './continuous_reader.js'
+
+const post = message => window.ReaderBridge?.postMessage(JSON.stringify(message))
+
+window.addEventListener('error', e =>
+    post({ type: 'error', message: String(e.message) }))
+window.addEventListener('unhandledrejection', e =>
+    post({ type: 'error', message: String(e.reason?.message ?? e.reason) }))
+
+const view = document.createElement('foliate-view')
+document.body.append(view)
+
+let settings = {
+    flow: 'paginated',
+    animated: true,
+    marginInline: 6,
+    marginBlock: 40,
+    fontSize: 100,
+    lineHeight: 1.6,
+    foreground: '#1c1c1e',
+    background: '#ffffff',
+}
+
+const getCSS = s => `
+    @namespace epub "http://www.idpf.org/2007/ops";
+    html {
+        font-size: ${s.fontSize}% !important;
+        color: ${s.foreground} !important;
+        background: ${s.background} !important;
+    }
+    body {
+        color: inherit !important;
+        background: none !important;
+    }
+    a:link { color: inherit; }
+    p, li, blockquote, dd {
+        line-height: ${s.lineHeight} !important;
+    }
+    img, svg, video {
+        max-width: 100% !important;
+        height: auto;
+    }
+    pre { white-space: pre-wrap !important; }
+    aside[epub|type~="endnote"],
+    aside[epub|type~="footnote"],
+    aside[epub|type~="note"],
+    aside[epub|type~="rearnote"] {
+        display: none;
+    }
+    ${singleImageCSS(s.flow)}
+`
+
+const applyPaged = () => {
+    const renderer = view.renderer
+    if (!renderer) return
+    renderer.setAttribute('flow', settings.flow)
+    // foliate has no "side margin" as such: in paginated mode the outer
+    // padding is half the column gap, so the gap *is* the side margin on a
+    // one-column phone layout.
+    renderer.setAttribute('gap', `${settings.marginInline * 2}%`)
+    renderer.setAttribute('margin', `${settings.marginBlock}px`)
+    renderer.setAttribute('max-inline-size', '2000px')
+    renderer.setAttribute('max-column-count', '1')
+    if (settings.animated) renderer.setAttribute('animated', '')
+    else renderer.removeAttribute('animated')
+    renderer.setStyles?.(getCSS(settings))
+}
+
+const showImage = src => {
+    if (!src.startsWith('blob:') && !src.startsWith('data:image/')) return
+    post({ type: 'image' })
+    const dialog = document.createElement('dialog')
+    dialog.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;max-width:100vw;max-height:100vh;padding:0;border:0;background:#111;color:white;'
+    const close = document.createElement('button')
+    close.textContent = '×'
+    close.setAttribute('aria-label', 'Close image')
+    close.style.cssText = 'position:fixed;top:16px;right:16px;font-size:32px;z-index:1;'
+    const viewport = document.createElement('div')
+    viewport.style.cssText = 'width:100%;height:100%;overflow:auto;display:grid;place-items:center;'
+    const image = document.createElement('img')
+    image.src = src
+    image.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;'
+    let zoomed = false
+    image.onclick = () => {
+        zoomed = !zoomed
+        image.style.maxWidth = zoomed ? 'none' : '100%'
+        image.style.maxHeight = zoomed ? 'none' : '100%'
+        image.style.width = zoomed ? '200%' : ''
+        viewport.style.placeItems = zoomed ? 'start' : 'center'
+    }
+    viewport.append(image)
+    dialog.append(viewport, close)
+    close.onclick = () => dialog.close()
+    dialog.onclose = () => dialog.remove()
+    document.body.append(dialog)
+    dialog.showModal()
+}
+
+const reportError = error => post({ type: 'error', message: String(error?.message ?? error) })
+const getFlow = () => settings.flow
+const onTap = () => post({ type: 'tap' })
+attachIllustrationMargins(view, getFlow, onTap)
+const attach = (doc, continuous) => {
+    attachReaderGestures(doc, {
+        view,
+        continuous,
+        getFlow,
+        onTap,
+        onImage: showImage,
+        onError: reportError,
+    })
+}
+view.addEventListener('load', ({ detail: { doc } }) => {
+    if (!view.isFixedLayout) markSingleImageDocument(doc)
+    attach(doc, false)
+})
+
+// foliate re-emits the same location on every layout pass; the other side
+// only cares when it actually moves.
+let lastCFI = null
+let atEnd = false
+const relocate = detail => {
+    if (detail.cfi === lastCFI && atEnd === (detail.fraction === 1)) return
+    lastCFI = detail.cfi
+    atEnd = detail.fraction === 1
+    post({
+        type: 'relocate',
+        cfi: detail.cfi ?? null,
+        fraction: detail.fraction ?? 0,
+        chapter: detail.tocItem?.label ?? null,
+    })
+}
+
+let scroll = null
+let reusableBook
+let ready = false
+let vertical = false
+let switching = Promise.resolve()
+view.addEventListener('relocate', ({ detail }) => {
+    if (!scroll) relocate(detail)
+})
+
+// Reuse foliate's book, TOC, CFI mapping and CSS resource transforms. The
+// paginator is left empty while scrolling: no hidden fourth spine document.
+const switchMode = async (target, initial = false) => {
+    const continuous = settings.flow === 'scrolled' && !view.isFixedLayout && !vertical
+    if (continuous) {
+        if (!initial) {
+            view.close()
+            // Paginator.open registers a book-lifetime CSS transform. Do not
+            // register it twice on the same resource loader.
+            await view.open(reusableBook)
+        }
+        view.style.display = 'none'
+        scroll = new ContinuousReader(view, {
+            css: getCSS, relocate, error: reportError,
+            attach: doc => attach(doc, true),
+            link: href => scroll.goTo(href).catch(reportError),
+            vertical: (index, direct) => {
+                if (vertical) return
+                vertical = true
+                const fallback = direct ? index : (scroll?.report() ?? lastCFI ?? target ?? index)
+                enqueue(() => switchMode(fallback)).catch(reportError)
+            },
+        })
+        scroll.apply(settings)
+        await scroll.goTo(target ?? view.book.sections.findIndex(section => section.linear !== 'no'))
+    } else {
+        if (scroll) {
+            await scroll.destroy()
+            scroll = null
+        }
+        view.style.display = ''
+        applyPaged()
+        if (typeof target === 'number') await view.goTo(target)
+        else await view.init({ lastLocation: target ?? null })
+    }
+}
+
+const enqueue = action => {
+    const result = switching.then(action)
+    switching = result.catch(() => {})
+    return result
+}
+
+const apply = next => {
+    settings = { ...settings, ...next }
+    document.documentElement.style.background = settings.background
+    if (!ready) return
+    return enqueue(async () => {
+        const continuous = settings.flow === 'scrolled' && !view.isFixedLayout && !vertical
+        if (continuous !== Boolean(scroll)) await switchMode(scroll?.report() ?? lastCFI)
+        else if (scroll) scroll.apply(settings)
+        else applyPaged()
+    })
+}
+
+const flattenTOC = (items, depth = 0) => (items ?? []).flatMap(item => [
+    { label: item.label?.trim() ?? '', href: item.href ?? null, depth },
+    ...flattenTOC(item.subitems, depth + 1),
+])
+
+window.reader = {
+    async open(url, lastLocation) {
+        const started = performance.now()
+        const decompression = await configureZipDecompression()
+        await view.open(url)
+        // Only hide the already-registered transform target. Keep methods
+        // bound to the original book (e.g. media overlays use private fields).
+        reusableBook = new Proxy(view.book, {
+            get(book, key) {
+                if (key === 'transformTarget') return null
+                const value = book[key]
+                return typeof value === 'function' ? value.bind(book) : value
+            },
+        })
+        ready = true
+        await enqueue(() => switchMode(lastLocation, true))
+        const { book } = view
+        const title = book.metadata?.title
+        post({
+            type: 'opened',
+            title: typeof title === 'string' ? title : Object.values(title ?? {})[0] ?? '',
+            toc: flattenTOC(book.toc),
+            fixedLayout: view.isFixedLayout,
+            sections: book.sections?.length ?? 0,
+            elapsedMs: Math.round(performance.now() - started),
+            decompression,
+        })
+    },
+    apply,
+    next: () => switching.then(() => scroll ? scroll.move(1) : view.next()),
+    prev: () => switching.then(() => scroll ? scroll.move(-1) : view.prev()),
+    goTo: target => switching.then(() => scroll ? scroll.goTo(target) : view.goTo(target)),
+    goToFraction: fraction => switching.then(() => scroll ? scroll.goTo({ fraction }) : view.goToFraction(fraction)),
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) scroll?.report()
+})
+
+post({
+    type: 'ready',
+    userAgent: navigator.userAgent,
+})
