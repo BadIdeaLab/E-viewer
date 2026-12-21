@@ -1,13 +1,15 @@
 import { SectionProgress } from '../foliate/progress.js'
 import { ScrollChapter } from './scroll_chapter.js'
-import { adjacent, windowIndices, visibleRange, anchorTop } from './scroll_position.js'
+import { adjacent, windowIndices, visibleRange, anchorTop, slotAt, scrollWindow } from './scroll_position.js'
 
 // One native scroll surface. Only the active section and its two neighbours
 // own documents. No touch handler, scroll snap or timer drives scrollTop.
 export class ContinuousReader {
     root = document.createElement('div')
     #chapters = new Map()
-    #heights = new Map()
+    #slots = []
+    #prepared
+    #preloading = false
     #queue = Promise.resolve()
     #generation = 0
     #direction = 1
@@ -41,9 +43,33 @@ export class ContinuousReader {
         return [...this.#chapters.values()].sort((a, b) => a.index - b.index)
     }
 
+    #slot(index) {
+        let slot = this.#slots.find(s => +s.dataset.slot === index)
+        if (slot) return slot
+        slot = document.createElement('div')
+        slot.dataset.slot = index
+        // A hidden loading iframe must never add to a measured placeholder.
+        slot.style.cssText = 'height:0;overflow:hidden'
+        let at = this.#slots.findIndex(s => +s.dataset.slot > index)
+        if (at < 0) at = this.#slots.length
+        this.root.insertBefore(slot, this.#slots[at] ?? null)
+        this.#slots.splice(at, 0, slot)
+        return slot
+    }
+
     #at(y) {
-        const chapters = this.#ordered()
-        return chapters.find(c => c.bottom > y) ?? chapters.at(-1)
+        const slot = this.#slots[slotAt(this.#slots, y)]
+        return slot && this.#chapters.get(+slot.dataset.slot)
+    }
+
+    #wanted() {
+        if (!this.#slots.length) return []
+        const y = Math.max(0, this.root.scrollTop)
+        const first = slotAt(this.#slots, y)
+        const last = slotAt(this.#slots, y + this.height - 0.01)
+        const visible = this.#slots.slice(first, last + 1)
+            .filter(s => s.offsetHeight > 0).map(s => +s.dataset.slot)
+        return visible.length ? scrollWindow(this.sections, visible, this.#direction) : []
     }
 
     #schedule() {
@@ -54,12 +80,8 @@ export class ContinuousReader {
             const y = this.root.scrollTop
             this.#direction = Math.sign(y - this.#lastY) || this.#direction
             this.#lastY = y
-            const current = this.#at(y + (this.#direction > 0 ? this.height - 1 : 0))
-            if (current && current.index !== this.#active) {
-                this.#active = current.index
-                this.#preload(current.index)
-            }
             this.report()
+            this.#preload()
         })
     }
 
@@ -70,8 +92,8 @@ export class ContinuousReader {
         const at = y + this.settings.marginBlock
         let range = visibleRange(chapter.doc, at - chapter.top)
         if (!range) {
-            const next = this.#ordered().find(c => c.index > chapter.index && c.top < y + this.height)
-            if (next) {
+            const next = this.#at(chapter.bottom)
+            if (next && next !== chapter && next.top < y + this.height) {
                 chapter = next
                 range = visibleRange(chapter.doc, 0)
             }
@@ -106,7 +128,7 @@ export class ContinuousReader {
         this.settings = settings
         this.width = this.root.clientWidth
         this.height = this.root.clientHeight
-        this.#heights.clear()
+        this.#schedule()
         for (const chapter of this.#chapters.values()) {
             chapter.style(this.handlers.css(settings), settings, this.height)
             chapter.measure(this.minHeight)
@@ -152,26 +174,46 @@ export class ContinuousReader {
     }
 
     #evict(chapter) {
-        const y = this.root.scrollTop
-        const above = chapter.bottom <= y
-        const height = chapter.height
-        this.#heights.set(chapter.index, height)
         this.#chapters.delete(chapter.index)
+        if (this.#position?.chapter === chapter) this.#position = null
         chapter.destroy()
-        if (above) this.#setY(y - height)
+    }
+
+    #discardPrepared() {
+        this.#prepared?.destroy()
+        this.#prepared = null
+    }
+
+    async #prepare(index, generation) {
+        if (this.#prepared?.index === index) return this.#prepared
+        this.#discardPrepared()
+        const chapter = new ScrollChapter(this.sections[index], index)
+        this.#pending = chapter
+        try {
+            await chapter.prepare()
+            if (generation !== this.#generation || chapter.closed) return
+            this.#prepared = chapter
+            return chapter
+        } finally {
+            if (chapter !== this.#prepared) chapter.destroy()
+            this.#pending = null
+        }
     }
 
     async #load(index, generation) {
         if (generation !== this.#generation) return
         if (this.#chapters.has(index)) return this.#chapters.get(index)
-        const chapter = new ScrollChapter(this.sections[index], index)
+        const chapter = this.#prepared?.index === index
+            ? this.#prepared : await this.#prepare(index, generation)
+        if (!chapter || generation !== this.#generation) return
+        this.#prepared = null
         this.#pending = chapter
+        const slot = this.#slot(index)
         try {
-            const next = this.#ordered().find(c => c.index > index)
-            await chapter.load(this.root, next?.frame ?? null)
+            await chapter.mount(slot)
             if (generation !== this.#generation || chapter.closed) return
             if (chapter.vertical) {
-                this.handlers.vertical(index, this.#active === index)
+                this.handlers.vertical(index, this.#navigating && this.#active === index)
                 return
             }
             const doc = chapter.doc
@@ -187,52 +229,65 @@ export class ContinuousReader {
             })
             chapter.style(this.handlers.css(this.settings), this.settings, this.height)
             const y = this.root.scrollTop
+            const reserved = chapter.height
+            const above = chapter.bottom <= y && slot !== this.#slots.at(-1)
             chapter.measure(this.minHeight)
             this.#chapters.set(index, chapter)
-            if (next && !this.#navigating) this.#setY(y + chapter.height)
+            const delta = chapter.height - reserved
+            if (above && delta && !this.#navigating) this.#setY(y + delta)
             chapter.show(() => this.#measure(chapter))
             this.#failed.delete(index)
             return chapter
         } finally {
-            if (!this.#chapters.has(index)) chapter.destroy()
+            if (!this.#chapters.has(index)) {
+                chapter.destroy()
+                if (!slot.offsetHeight && slot.isConnected) {
+                    slot.remove()
+                    this.#slots.splice(this.#slots.indexOf(slot), 1)
+                }
+            }
             this.#pending = null
         }
     }
 
-    #preload(index) {
+    #preload() {
+        if (this.#preloading) return
         const generation = this.#generation
-        const wanted = this.#window(index)
+        this.#preloading = true
         this.#enqueue(async () => {
-            for (const i of wanted) {
-                if (generation !== this.#generation || index !== this.#active) return
-                if (this.#chapters.has(i) || this.#failed.has(i)) continue
-                if (this.#chapters.size === 3) {
-                    const y = this.root.scrollTop
-                    const victim = this.#ordered().find(c => !wanted.includes(c.index) &&
-                        (c.bottom <= y || c.top >= y + this.height))
-                    if (!victim) {
-                        // Three short chapters are still visible. Recheck on
-                        // the next scroll, as soon as one is fully offscreen.
-                        this.#active = null
-                        return
-                    }
-                    this.#evict(victim)
+            // Re-read the viewport after every await. Never queue a load per
+            // scroll tick, or evict a visible document to satisfy an old plan.
+            while (generation === this.#generation) {
+                const wanted = this.#wanted()
+                const index = wanted.find(i => !this.#chapters.has(i) && !this.#failed.has(i))
+                if (index == null) {
+                    this.#discardPrepared()
+                    return
                 }
                 try {
-                    await this.#load(i, generation)
+                    if (!await this.#prepare(index, generation)) return
+                    const current = this.#wanted()
+                    if (index !== current.find(i => !this.#chapters.has(i) && !this.#failed.has(i))) continue
+                    if (this.#chapters.size === 3) {
+                        // If three short chapters are on screen, prepare the
+                        // fourth resource but don't create a fourth iframe.
+                        const live = current.slice(0, 3)
+                        if (!live.includes(index)) return
+                        const victim = this.#ordered().find(c => !live.includes(c.index) &&
+                            (c.bottom <= this.root.scrollTop || c.top >= this.root.scrollTop + this.height))
+                        if (!victim) return
+                        this.#evict(victim)
+                    }
+                    const chapter = await this.#load(index, generation)
+                    if (!chapter) return
+                    this.report()
                 } catch (error) {
-                    if (generation === this.#generation) this.#retry(i, error)
+                    if (generation === this.#generation) this.#retry(index, error)
                 }
             }
-        }).catch(this.handlers.error)
-    }
-
-    #window(index) {
-        const current = this.#chapters.get(index)
-        // When returning to a known short section, load forwards first so
-        // there's room to position its start even near the end of the book.
-        const height = current?.height ?? this.#heights.get(index)
-        return windowIndices(this.sections, index, height < this.height ? 1 : this.#direction)
+        }).catch(this.handlers.error).finally(() => {
+            this.#preloading = false
+        })
     }
 
     #retry(index, error) {
@@ -244,7 +299,7 @@ export class ContinuousReader {
         button.onclick = () => {
             button.remove()
             this.#failed.delete(index)
-            this.#preload(this.#active ?? this.#at(this.root.scrollTop).index)
+            this.#schedule()
         }
         this.root.append(button)
     }
@@ -264,15 +319,22 @@ export class ContinuousReader {
         const { index, anchor } = resolved
         const generation = ++this.#generation
         this.#pending?.destroy()
+        this.#discardPrepared()
         this.#navigating = true
         this.#failed.clear()
         this.root.querySelectorAll('button').forEach(b => b.remove())
         return this.#enqueue(async () => {
             if (generation !== this.#generation) return
             try {
-                const wanted = this.#window(index)
+                const wanted = windowIndices(this.sections, index, 1)
                 for (const chapter of this.#ordered())
                     if (!wanted.includes(chapter.index)) this.#evict(chapter)
+                this.#slots = this.#slots.filter(slot => {
+                    if (this.#chapters.has(+slot.dataset.slot)) return true
+                    slot.remove()
+                    return false
+                })
+                this.#direction = 1
                 this.#active = index
                 const chapter = await this.#load(index, generation)
                 if (!chapter || generation !== this.#generation) return
@@ -312,6 +374,8 @@ export class ContinuousReader {
         this.#resize.disconnect()
         cancelAnimationFrame(this.#frame)
         this.#pending?.destroy()
+        this.#discardPrepared()
+        this.#slots.length = 0
         for (const chapter of this.#chapters.values()) chapter.destroy()
         this.#chapters.clear()
         this.root.remove()

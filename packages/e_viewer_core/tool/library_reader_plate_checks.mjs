@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict'
+
+// Executed only on a fresh browser test page; no personal EPUB or disk fixture.
+async function openPlates() {
+    const { zipSync, strToU8 } = await import(new URL('./vendor/fflate.js', location.href))
+    const files = { mimetype: strToU8('application/epub+zip') }
+    const add = (path, text) => { files[path] = strToU8(text) }
+    add('META-INF/container.xml', `<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+    const pictures = [880, 1759, 1759, 1988, 880, 1800, 650, 1700].map((h, i) => {
+        add(`p${i}.svg`, `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="${h}">
+            <rect width="100%" height="100%" fill="hsl(${i * 43},70%,55%)"/>
+            <text x="120" y="180" font-size="120">${i}</text></svg>`)
+        return `<img style="display:block" src="p${i}.svg"/>`
+    })
+    const text = '<p>Test paragraph</p>'.repeat(50)
+    const sections = [pictures.join(''), text, ...pictures, text]
+    sections.forEach((body, i) => add(`s${i}.xhtml`,
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title></head><body>${body}</body></html>`))
+    add('book.opf', `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="id">test</dc:identifier><dc:title>Test</dc:title><dc:language>en</dc:language>
+        </metadata><manifest>
+            ${pictures.map((_, i) => `<item id="p${i}" href="p${i}.svg" media-type="image/svg+xml"/>`).join('')}
+            ${sections.map((_, i) => `<item id="s${i}" href="s${i}.xhtml" media-type="application/xhtml+xml"/>`).join('')}
+        </manifest><spine>${sections.map((_, i) => `<itemref idref="s${i}"/>`).join('')}</spine></package>`)
+    await window.reader.apply({ flow: 'scrolled', marginBlock: 56, marginInline: 4 })
+    await window.reader.open(new File([zipSync(files)], 'plates.epub'), null)
+}
+
+async function traverse() {
+    const root = document.querySelector('#reader-scroll')
+    const frame = i => root.querySelector(`iframe[data-section="${i}"]`)
+    const frames = () => [...root.querySelectorAll('iframe')]
+    const loaded = i => frame(i)?.style.visibility === 'visible'
+    const next = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const until = async (check, label) => {
+        const start = performance.now()
+        while (!check()) {
+            if (performance.now() - start > 2400) throw Error('Timed out: ' + label)
+            await next()
+        }
+    }
+    const top = f => f.getBoundingClientRect().top
+    const screenY = f => top(f) + f.contentDocument.querySelector('img').getBoundingClientRect().top
+    const move = (f, offset) => root.scrollTo(0, f.offsetTop + offset)
+    const sections = document.querySelector('foliate-view').book.sections
+    const starts = []
+    const load = sections[4].load
+    sections[4].load = async function () {
+        starts.push(frames().map(f => +f.dataset.section))
+        await new Promise(resolve => setTimeout(resolve, 100))
+        return load.call(this)
+    }
+    const results = { starts, writes: [], maxFrames: 0, maxDrift: 0 }
+    const observer = new MutationObserver(() => {
+        results.maxFrames = Math.max(results.maxFrames, frames().length)
+    })
+    observer.observe(root, { childList: true, subtree: true })
+    await window.reader.goTo(1)
+    move(frame(2), -root.clientHeight / 3)
+    await until(() => loaded(3), 'second plate before entering first')
+    move(frame(2), -32)
+    await next()
+    await next()
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    Object.defineProperty(root, 'scrollTop', {
+        configurable: true,
+        get: descriptor.get,
+        set(y) {
+            results.writes.push(y)
+            descriptor.set.call(this, y)
+        },
+    })
+    const cross = async (i, direction) => {
+        const current = frame(i)
+        move(current, direction > 0 ? 2 : current.offsetHeight - root.clientHeight - 2)
+        const initial = screenY(current)
+        const check = () => {
+            results.maxDrift = Math.max(results.maxDrift, Math.abs(screenY(current) - initial))
+            return loaded(i + direction)
+        }
+        await next()
+        await next()
+        await until(check, 'plate ' + (i + direction))
+        check()
+    }
+    for (let pass = 0; pass < 3; pass++) {
+        for (let i = 2; i <= 9; i++) {
+            await cross(i, 1)
+            if (i < 9) await until(() => loaded(i + 2), 'look ahead from ' + i)
+        }
+        for (let i = 9; i >= 2; i--) await cross(i, -1)
+    }
+    sections[4].load = load
+    // Fast seek into an unmounted slot, then reverse. Loading must not
+    // pull the view back, and the surrounding slots must retain their height.
+    const slot = i => root.querySelector(`[data-slot="${i}"]`)
+    const seek = async i => {
+        move(slot(i), 3)
+        await until(() => loaded(i), 'rehydrate ' + i)
+        return top(frame(i))
+    }
+    results.jumps = [await seek(8), await seek(2)]
+    await until(() => loaded(1) && loaded(3), 'back at the first plate')
+    results.slots = root.querySelectorAll('[data-slot]').length
+    delete root.scrollTop
+    results.counts = []
+    for (let i = 0; i < 2; i++) {
+        await window.reader.goTo(1)
+        await next()
+        results.counts.push(window.__readerBlobs.size)
+        await window.reader.goTo(8)
+        await next()
+    }
+
+    // Block one preparation. A newer navigation must release its resource,
+    // finish at the target and remove any old placeholders.
+    let release
+    const original = sections[5].load
+    sections[5].load = async function () {
+        await new Promise(resolve => { release = resolve })
+        return original.call(this)
+    }
+    const stale = window.reader.goTo(5)
+    await until(() => !!release, 'old navigation')
+    const fresh = window.reader.goTo(1)
+    release()
+    await Promise.all([stale, fresh])
+    sections[5].load = original
+    results.fresh = loaded(1) && !slot(5) && Math.abs(top(frame(1))) <= 2
+    results.counts.push(window.__readerBlobs.size)
+
+    const retryLoad = sections[3].load
+    sections[3].load = async () => {
+        sections[3].load = retryLoad
+        throw Error('Synthetic failed preload')
+    }
+    move(frame(2), -100)
+    await until(() => root.querySelector('button'), 'retry offered')
+    const before = screenY(frame(2))
+    root.querySelector('button').click()
+    await until(() => loaded(3), 'retry completes')
+    results.retryDrift = Math.abs(screenY(frame(2)) - before)
+
+    // A long chapter containing the same eight images is the control.
+    await window.reader.goTo(0)
+    const gallery = frame(0)
+    const images = [...gallery.contentDocument.querySelectorAll('img')]
+    results.sameChapter = []
+    for (let pass = 0; pass < 3; pass++) {
+        for (const image of [...images, ...images.slice().reverse()]) {
+            move(gallery, image.getBoundingClientRect().top - 56)
+            await next()
+            results.sameChapter.push(Math.round(top(gallery) + image.getBoundingClientRect().top))
+        }
+    }
+    await window.reader.goTo(3)
+    const anchor = screenY(frame(3))
+    await window.reader.apply({ fontSize: 125, marginInline: 6 })
+    await next()
+    results.reflow = Math.abs(screenY(frame(3)) - anchor)
+    results.opened = window.__readerMessages.filter(m => m.type === 'opened').length
+    observer.disconnect()
+    return results
+}
+
+export async function checkScrollPlates(devtools, waitFor) {
+    await devtools.send('Emulation.setDeviceMetricsOverride', {
+        width: 402, height: 780, deviceScaleFactor: 1, mobile: true,
+    })
+    await devtools.evaluate('window.__readerMessages = []')
+    await devtools.send('Page.reload', { ignoreCache: true })
+    await waitFor('test reader', () => devtools.evaluate(
+        "window.__readerMessages?.some(m => m.type === 'ready')"))
+    const run = f => devtools.evaluate(`(${f.toString()})()`)
+    await run(openPlates)
+    const result = await run(traverse)
+    assert.deepEqual(result.writes, [], 'equal-height recycling must not drive native scrolling')
+    assert.ok(result.maxDrift <= 2, 'the visible image keeps its screen position')
+    assert.ok(result.maxFrames <= 3 && result.maxFrames > 0)
+    assert.deepEqual(result.jumps, [-3, -3])
+    assert.equal(result.slots, 11)
+    assert.equal(new Set(result.counts).size, 1, 'same window releases stale resources')
+    assert.ok(result.fresh)
+    assert.ok(result.retryDrift <= 2 && result.reflow <= 2)
+    assert.equal(result.sameChapter.length, 48)
+    assert.ok(result.sameChapter.every(y => Math.abs(y - 56) <= 2))
+    assert.equal(result.opened, 1)
+    assert.deepEqual(result.starts[0], [1, 2, 3], 'begin preparing before the introduction leaves')
+    assert.deepEqual(await devtools.evaluate("window.__readerMessages.filter(m => m.type === 'error')"), [])
+}

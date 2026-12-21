@@ -1,5 +1,5 @@
 // Keep all positions relative to the section document. Never persist a
-// scrollTop: it changes when an earlier chapter is measured or evicted.
+// scrollTop: it can change after reflow or explicit navigation.
 export const adjacent = (sections, index, step) => {
     for (let i = index + step; i >= 0 && i < sections.length; i += step)
         if (sections[i].linear !== 'no') return i
@@ -9,6 +9,31 @@ export const adjacent = (sections, index, step) => {
 export const windowIndices = (sections, index, direction) =>
     [index, adjacent(sections, index, direction), adjacent(sections, index, -direction)]
         .filter(i => i >= 0)
+
+// Slots are contiguous in reading order. Find an on-screen slot even when
+// a fast fling has crossed several chapters that no longer have a document.
+export const slotAt = (slots, y) => {
+    let low = 0, high = slots.length - 1
+    while (low < high) {
+        const mid = (low + high) >> 1
+        const slot = slots[mid]
+        if (slot.offsetTop + slot.offsetHeight <= y) low = mid + 1
+        else high = mid
+    }
+    return low
+}
+
+export const scrollWindow = (sections, visible, direction) => {
+    const edge = direction > 0 ? visible.at(-1) : visible[0]
+    const ahead = adjacent(sections, edge, direction)
+    const wanted = [...visible]
+    if (ahead >= 0) wanted.push(ahead)
+    if (visible.length === 1) {
+        const behind = adjacent(sections, edge, -direction)
+        if (behind >= 0) wanted.push(behind)
+    }
+    return wanted
+}
 
 const firstLine = (doc, node, y) => {
     const range = doc.createRange()

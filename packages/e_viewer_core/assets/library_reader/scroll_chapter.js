@@ -1,7 +1,7 @@
 // One spine document per frame, but only the host scrolls. Keep the document
 // intrinsic height independent of the iframe's changing viewport height.
 export class ScrollChapter {
-    frame = document.createElement('iframe')
+    frame
     #observer
     #style
     #cancel
@@ -10,22 +10,23 @@ export class ScrollChapter {
     constructor(section, index) {
         this.section = section
         this.index = index
-        this.frame.dataset.section = index
+    }
+
+    // Prepare one neighbour's EPUB resources without a fourth browsing context.
+    async prepare() {
+        this.url = await this.section.load()
+        if (!this.url) throw new Error('Empty EPUB section')
+        this.#loaded = true
+        if (this.closed) this.destroy()
+    }
+
+    async mount(slot) {
+        this.slot = slot
+        this.frame = document.createElement('iframe')
+        this.frame.dataset.section = this.index
         this.frame.setAttribute('sandbox', 'allow-same-origin allow-scripts')
         this.frame.setAttribute('scrolling', 'no')
         this.frame.style.cssText = 'display:block;border:0;width:100%;height:0;overflow:hidden;visibility:hidden'
-    }
-
-    get doc() { return this.frame.contentDocument }
-    get top() { return this.frame.offsetTop }
-    get height() { return this.frame.offsetHeight }
-    get bottom() { return this.top + this.height }
-
-    async load(parent, before) {
-        const url = await this.section.load()
-        if (!url) throw new Error('Empty EPUB section')
-        this.#loaded = true
-        if (this.closed) return this.destroy()
         await new Promise((resolve, reject) => {
             const timer = setTimeout(() => finish(new Error('Section timed out')), 15000)
             const finish = error => {
@@ -37,8 +38,8 @@ export class ScrollChapter {
             this.#cancel = () => finish()
             this.frame.onload = () => finish()
             this.frame.onerror = () => finish(new Error('Section load failed'))
-            this.frame.src = url
-            parent.insertBefore(this.frame, before)
+            this.frame.src = this.url
+            slot.append(this.frame)
         })
         if (this.closed) return
         const doc = this.doc
@@ -47,6 +48,11 @@ export class ScrollChapter {
         this.#style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style')
         doc.head.append(this.#style)
     }
+
+    get doc() { return this.frame.contentDocument }
+    get top() { return this.slot.offsetTop }
+    get height() { return this.slot.offsetHeight }
+    get bottom() { return this.top + this.height }
 
     style(css, settings, viewportHeight) {
         const { marginInline, marginBlock } = settings
@@ -66,7 +72,8 @@ export class ScrollChapter {
         // Three tiny sections must not all fit in the viewport and strand
         // the reader. Space the sections, not the scrolling surface.
         const height = Math.max(minHeight, Math.ceil(this.doc.documentElement.getBoundingClientRect().height))
-        if (height !== this.height) this.frame.style.height = height + 'px'
+        if (height !== this.frame.offsetHeight) this.frame.style.height = height + 'px'
+        if (this.slot.style.height !== height + 'px') this.slot.style.height = height + 'px'
     }
 
     show(onResize) {
@@ -79,7 +86,7 @@ export class ScrollChapter {
         this.closed = true
         this.#cancel?.()
         this.#observer?.disconnect()
-        this.frame.remove()
+        this.frame?.remove()
         if (this.#loaded) {
             this.#loaded = false
             this.section.unload?.()

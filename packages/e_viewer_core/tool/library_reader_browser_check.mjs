@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { checkReaderGestures } from './library_reader_gesture_checks.mjs'
 import { checkReaderIllustrations } from './library_reader_illustration_checks.mjs'
+import { checkScrollPlates } from './library_reader_plate_checks.mjs'
 import { checkContinuousReader } from './library_reader_scroll_checks.mjs'
 
 const args = Object.fromEntries(process.argv.slice(2).map(arg => {
@@ -227,6 +228,10 @@ try {
     // Exercise viewport overrides on the fresh document, isolated from touch emulation.
     if (userBook) await checkReaderIllustrations(devtools, true)
     assert.deepEqual(await devtools.evaluate('window.__cspViolations'), [])
+    if (!userBook && args['--scroll'] === 'true') {
+        await checkScrollPlates(devtools, waitFor)
+        assert.deepEqual(await devtools.evaluate('window.__cspViolations'), [])
+    }
     assert.ok(!devtools.urls.some(url => /\.wasm(?:\?|$)/.test(url)), 'no WASM fallback should be requested')
     const unexpected = devtools.urls.filter(url => !['blob:', 'data:'].some(prefix => url.startsWith(prefix))
         && new URL(url).origin !== new URL(args['--url']).origin)
