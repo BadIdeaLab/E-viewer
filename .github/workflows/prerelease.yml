@@ -1,0 +1,134 @@
+name: Publish unsigned pre-release
+run-name: Pre-release ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Pre-release tag matching pubspec.yaml (example: v0.1.0-alpha.3 for 0.1.0+3)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e-viewer-prerelease
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'BadIdeaLab/E-viewer' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'BadIdeaLab' && github.triggering_actor == 'BadIdeaLab'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I .github/scripts/prerelease.py check
+      - run: python3 -m unittest discover -s .github/scripts
+      - run: node --test test/library_js/*_test.mjs
+        working-directory: packages/e_viewer_core
+
+  ios:
+    needs: check
+    uses: ./.github/workflows/ios-unsigned.yml
+
+  android:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified Flutter 3.41.5
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --silent --show-error \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.41.5-stable.tar.xz \
+            -o flutter.tar.xz
+          echo '18901d456a5e458c4c69fa7859852b64fac29da9f89476a959abfacbac7f4fdb  flutter.tar.xz' | sha256sum -c -
+          tar -xf flutter.tar.xz
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Test both packages and build an unsigned release
+        run: |
+          set -euo pipefail
+          flutter config --jdk-dir "$JAVA_HOME_17_X64"
+          for package in packages/e_viewer_core .; do
+            (
+              cd "$package"
+              flutter pub get --enforce-lockfile
+              flutter analyze --no-pub
+              flutter test --no-pub
+            )
+          done
+          flutter build apk --release --no-pub
+      - name: Check APK version, architectures, signature and bundled reader
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='io.github.badidealab.eviewer' versionCode='${version#*+}' versionName='${version%+*}'" "$RUNNER_TEMP/badging"
+          grep -Fx "sdkVersion:'29'" "$RUNNER_TEMP/badging"
+          grep -F "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'" "$RUNNER_TEMP/badging"
+          if "$tools/apksigner" verify "$apk" > "$RUNNER_TEMP/signature" 2>&1; then exit 1; fi
+          grep -F 'Missing META-INF/MANIFEST.MF' "$RUNNER_TEMP/signature"
+          unzip -tq "$apk"
+          assets=assets/flutter_assets/packages/e_viewer_core/assets
+          unzip -q "$apk" "$assets/*" -d "$RUNNER_TEMP/check"
+          diff -qr packages/e_viewer_core/assets "$RUNNER_TEMP/check/$assets"
+          mkdir -p dist
+          cp "$apk" dist/E-viewer-android-unsigned.apk
+          cd dist
+          sha256sum E-viewer-android-unsigned.apk > E-viewer-android-unsigned.apk.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: E-viewer-android-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    needs: [android, ios]
+    if: >-
+      success() && github.repository == 'BadIdeaLab/E-viewer' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'BadIdeaLab' && github.triggering_actor == 'BadIdeaLab'
+    runs-on: ubuntu-24.04
+    environment: prerelease
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require both artifact IDs from this run
+        env:
+          APK_ID: ${{ needs.android.outputs.artifact }}
+          IPA_ID: ${{ needs.ios.outputs.artifact }}
+        run: |
+          [[ "$APK_ID" =~ ^[0-9]+$ && "$IPA_ID" =~ ^[0-9]+$ && "$APK_ID" != "$IPA_ID" ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.android.outputs.artifact }},${{ needs.ios.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify checksums and publish as BadIdeaLab
+        env:
+          GH_TOKEN: ${{ secrets.LAB_RELEASE_TOKEN }}
+        run: python3 -I .github/scripts/prerelease.py publish

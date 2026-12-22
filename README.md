@@ -42,3 +42,29 @@ PowerShell, compare `Get-FileHash .\E-viewer-ios-unsigned.ipa -Algorithm SHA256`
 with the included checksum and build log. Sign the IPA locally before
 installing on an iPhone. No Apple credentials or signing files belong in
 this repository or workflow.
+
+## Publish an unsigned pre-release
+
+Only BadIdeaLab may run **Actions → Publish unsigned pre-release** on
+`main`. Enter `v0.1.0-alpha.3` for `version: 0.1.0+3`; the alpha number
+must match the build number. A push never publishes a release.
+
+One-time setup as BadIdeaLab:
+
+1. In Settings → Environments create `prerelease`. Under deployment branches
+   and tags allow **only the branch main**. No reviewer is needed for
+   unattended publishing.
+2. Create an expiring fine-grained personal access token owned by BadIdeaLab
+   for **only BadIdeaLab/E-viewer**, with Contents: Read and write and
+   the required read-only Metadata. Store it as an **environment secret**
+   named `LAB_RELEASE_TOKEN` in `prerelease`. Never put it in source,
+   workflow inputs, build logs or chat. Rotate before expiry.
+3. Review the trusted main revision before dispatching. Build jobs receive
+   no release token. Both unsigned builds and their checksums must pass
+   verification before the draft becomes public. No signing keys are needed.
+
+If runner capacity is unavailable, rerun the workflow on the same revision.
+If main moved, review and dispatch the new revision. An existing tag or
+draft blocks publication: inspect it before retrying. No automated cleanup
+or overwrite is performed. Confirm the published tag and all four assets
+on the Releases page.

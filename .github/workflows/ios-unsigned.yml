@@ -2,6 +2,10 @@ name: Build unsigned iOS IPA
 
 on:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact:
+        value: ${{ jobs.ios.outputs.artifact }}
 
 permissions:
   contents: read
@@ -12,6 +16,8 @@ jobs:
       github.repository_owner == 'BadIdeaLab' &&
       github.actor == 'BadIdeaLab' &&
       github.triggering_actor == 'BadIdeaLab'
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -76,7 +82,11 @@ jobs:
             echo "::error::Unexpected global ATS override"
             exit 1
           fi
-          [[ ! -e "$app/embedded.mobileprovision" ]]
+          [[ ! -e "$app/embedded.mobileprovision" && ! -e "$app/_CodeSignature" ]]
+          if codesign --display "$app/Runner" 2>/dev/null; then exit 1; fi
+          version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "${version#*+}" ]]
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "${version%+*}" ]]
           for binary in Runner Frameworks/App.framework/App Frameworks/Flutter.framework/Flutter; do
             xcrun lipo "$app/$binary" -verify_arch arm64
           done
@@ -101,6 +111,7 @@ jobs:
           echo "IPA_DIR=$staging" >> "$GITHUB_ENV"
 
       - name: Retain unsigned IPA for local signing
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: E-viewer-ios-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
