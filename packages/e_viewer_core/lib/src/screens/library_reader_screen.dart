@@ -7,7 +7,9 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../data/library_database.dart';
 import '../data/library_repository.dart';
 import '../library_text.dart';
+import '../reader_preferences.dart';
 import '../reader_progress_writer.dart';
+import 'reader_settings_sheet.dart';
 
 /// A book-scoped WebView with persisted layout and serialized position writes.
 class LibraryReaderScreen extends StatefulWidget {
@@ -24,20 +26,6 @@ class LibraryReaderScreen extends StatefulWidget {
   State<LibraryReaderScreen> createState() => _LibraryReaderScreenState();
 }
 
-class _ReaderTheme {
-  const _ReaderTheme(this.label, this.foreground, this.background);
-
-  final String label;
-  final Color foreground;
-  final Color background;
-}
-
-const List<_ReaderTheme> _themes = <_ReaderTheme>[
-  _ReaderTheme('Light', Color(0xFF1C1C1E), Color(0xFFFFFFFF)),
-  _ReaderTheme('Sepia', Color(0xFF3B2F20), Color(0xFFF4ECD8)),
-  _ReaderTheme('Dark', Color(0xFFD6D6D6), Color(0xFF121212)),
-];
-
 class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     with WidgetsBindingObserver {
   late final WebViewController _controller;
@@ -53,18 +41,13 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   String? _error;
   late final ReaderProgressWriter _progressWriter;
   Timer? _openTimer;
-  Future<void> _saves = Future<void>.value();
   bool _leaving = false;
   bool _allowPop = false;
   String t(String en, String zh) => libraryText(context, en, zh);
 
-  bool _scrolled = false;
-  bool _animated = true;
-  double _marginInline = 6;
-  double _marginBlock = 40;
-  double _fontSize = 100;
-  double _lineHeight = 1.6;
-  int _themeIndex = 0;
+  ReaderPreferences _preferences = ReaderPreferences();
+  bool _fixedLayout = false;
+  bool _editing = false;
 
   @override
   void initState() {
@@ -104,26 +87,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
         }
       });
       final saved = await widget.repository.preference('reader');
-      if (saved != null) {
-        try {
-          final settings = jsonDecode(saved) as Map<String, dynamic>;
-          _marginInline = ((settings['marginInline'] as num?)?.toDouble() ?? 6)
-              .clamp(0, 25);
-          _marginBlock = ((settings['marginBlock'] as num?)?.toDouble() ?? 40)
-              .clamp(0, 120);
-          _fontSize = ((settings['fontSize'] as num?)?.toDouble() ?? 100).clamp(
-            60,
-            220,
-          );
-          _lineHeight = ((settings['lineHeight'] as num?)?.toDouble() ?? 1.6)
-              .clamp(1, 2.6);
-          _scrolled = settings['scrolled'] == true;
-          _animated = settings['animated'] != false;
-          _themeIndex = ((settings['theme'] as num?)?.toInt() ?? 0).clamp(0, 2);
-        } on FormatException {
-          /* Use defaults for invalid saved preferences. */
-        }
-      }
+      _preferences = ReaderPreferences.decode(saved);
       if (!mounted) return;
       final server = await ReaderAssetServer.start(
         book: widget.repository.file(widget.book.filePath),
@@ -173,7 +137,6 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
       _leaving = false;
       return;
     }
-    await _saves;
     if (!mounted) return;
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -214,7 +177,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     switch (decoded['type']) {
       case 'ready':
         _log('${decoded['userAgent']}');
-        _pushSettings();
+        _runJavaScript(
+          'window.reader.apply(${jsonEncode(_preferences.webSettings)})',
+        );
         _runJavaScript(
           'window.reader.open(${jsonEncode(_server!.bookPath)}, ${jsonEncode(_cfi)})',
         );
@@ -227,6 +192,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
         );
         setState(() {
           _opened = true;
+          _fixedLayout = decoded['fixedLayout'] == true;
           _showChrome = false;
           _title = widget.book.title;
           _toc.clear();
@@ -234,6 +200,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
           if (toc is List) _toc.addAll(toc.whereType<Map<String, dynamic>>());
         });
       case 'relocate':
+        if (_editing) return;
         final fraction = decoded['fraction'];
         if (fraction is! num || !fraction.isFinite) return;
         setState(() {
@@ -251,11 +218,6 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     }
   }
 
-  static String _css(Color color) {
-    final rgb = color.toARGB32() & 0xFFFFFF;
-    return '#${rgb.toRadixString(16).padLeft(6, '0')}';
-  }
-
   Future<void> _runJavaScript(String script) async {
     try {
       await _controller.runJavaScript(script);
@@ -264,41 +226,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     }
   }
 
-  Future<void> _pushSettings() {
-    final theme = _themes[_themeIndex];
-    final settings = <String, Object>{
-      'flow': _scrolled ? 'scrolled' : 'paginated',
-      'animated': _animated,
-      'marginInline': _marginInline,
-      'marginBlock': _marginBlock,
-      'fontSize': _fontSize,
-      'lineHeight': _lineHeight,
-      'foreground': _css(theme.foreground),
-      'background': _css(theme.background),
-    };
-    return _runJavaScript('window.reader.apply(${jsonEncode(settings)})');
-  }
-
-  void _update(VoidCallback change) {
-    setState(change);
-    _pushSettings();
-    final settings = jsonEncode({
-      'marginInline': _marginInline,
-      'marginBlock': _marginBlock,
-      'fontSize': _fontSize,
-      'lineHeight': _lineHeight,
-      'scrolled': _scrolled,
-      'animated': _animated,
-      'theme': _themeIndex,
-    });
-    _saves = _saves
-        .then((_) => widget.repository.savePreference('reader', settings))
-        .catchError((Object error) => _fail('$error'));
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = _themes[_themeIndex];
+    final theme = _preferences.style;
     return PopScope(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
@@ -385,7 +315,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
             ),
           ),
           IconButton(
-            tooltip: t('Layout', '閱讀設定'),
+            tooltip: t('Themes & settings', '主題與設定'),
             icon: const Icon(Icons.text_fields),
             onPressed: _opened && _error == null ? _openLayoutSheet : null,
           ),
@@ -454,106 +384,43 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     );
   }
 
-  void _openLayoutSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      barrierColor: Colors.transparent,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          void change(VoidCallback fn) {
-            _update(fn);
-            setSheetState(() {});
-          }
-
-          Widget slider(
-            String label,
-            double value,
-            double min,
-            double max,
-            ValueChanged<double> onChanged,
-          ) {
-            return Row(
-              children: <Widget>[
-                SizedBox(width: 120, child: Text(label)),
-                Expanded(
-                  child: Slider(
-                    value: value,
-                    min: min,
-                    max: max,
-                    onChanged: (v) => change(() => onChanged(v)),
-                  ),
-                ),
-                SizedBox(width: 44, child: Text(value.toStringAsFixed(1))),
-              ],
-            );
-          }
-
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    slider(
-                      t('Side margin %', '左右邊距 %'),
-                      _marginInline,
-                      0,
-                      25,
-                      (v) => _marginInline = v,
-                    ),
-                    slider(
-                      t('Top/bottom px', '上下邊距 px'),
-                      _marginBlock,
-                      0,
-                      120,
-                      (v) => _marginBlock = v,
-                    ),
-                    slider(
-                      t('Font size %', '字級 %'),
-                      _fontSize,
-                      60,
-                      220,
-                      (v) => _fontSize = v,
-                    ),
-                    slider(
-                      t('Line height', '行距'),
-                      _lineHeight,
-                      1,
-                      2.6,
-                      (v) => _lineHeight = v,
-                    ),
-                    SwitchListTile(
-                      title: Text(t('Scroll instead of pages', '捲動閱讀')),
-                      value: _scrolled,
-                      onChanged: (v) => change(() => _scrolled = v),
-                    ),
-                    SwitchListTile(
-                      title: Text(t('Slide animation', '滑動翻頁動畫')),
-                      value: _animated,
-                      onChanged: (v) => change(() => _animated = v),
-                    ),
-                    SegmentedButton<int>(
-                      segments: <ButtonSegment<int>>[
-                        for (var i = 0; i < _themes.length; i++)
-                          ButtonSegment<int>(
-                            value: i,
-                            label: Text(
-                              t(_themes[i].label, ['淺色', '米色', '深色'][i]),
-                            ),
-                          ),
-                      ],
-                      selected: <int>{_themeIndex},
-                      onSelectionChanged: (s) =>
-                          change(() => _themeIndex = s.first),
-                    ),
-                  ],
-                ),
+  Future<void> _openLayoutSheet() async {
+    if (_editing || _leaving) return;
+    _editing = true;
+    var previewed = false;
+    try {
+      final result = await showModalBottomSheet<ReaderPreferences>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        // The sheet owns its drag handle so an in-flight save can't be dismissed.
+        enableDrag: false,
+        barrierColor: Colors.black12,
+        builder: (_) => ReaderSettingsSheet(
+          current: _preferences,
+          fixedLayout: _fixedLayout,
+          onPreview: (draft) {
+            if (!mounted || !_editing) return;
+            previewed = true;
+            unawaited(
+              _runJavaScript(
+                'void window.reader.preview(${jsonEncode(draft.webSettings)})',
               ),
-            ),
-          );
-        },
-      ),
-    );
+            );
+          },
+          onSave: (draft) =>
+              widget.repository.savePreference('reader', draft.encode()),
+        ),
+      );
+      if (!mounted) return;
+      if (result != null) setState(() => _preferences = result);
+      if (previewed || result != null) {
+        await _runJavaScript(
+          'void window.reader.finishPreview(${jsonEncode(_preferences.webSettings)})',
+        );
+      }
+    } finally {
+      _editing = false;
+    }
   }
 }

@@ -15,6 +15,7 @@ void main() {
         'assets/foliate/vendor/LICENSE.zip.js',
         'assets/library_reader/index.html',
         'assets/library_reader/reader.js',
+        'assets/library_reader/reader_style.js',
         'assets/library_reader/compatibility.js',
         'assets/library_reader/gestures.js',
         'assets/library_reader/illustrations.js',

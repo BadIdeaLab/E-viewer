@@ -31,6 +31,7 @@ void main() {
       for (final asset in [
         'library_reader/index.html',
         'library_reader/reader.js',
+        'library_reader/reader_style.js',
         'library_reader/vendor/fflate.js',
         'library_reader/vendor/LICENSE.fflate',
         'foliate/view.js',

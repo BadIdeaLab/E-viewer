@@ -155,6 +155,16 @@ async function traverse() {
             results.sameChapter.push(Math.round(top(gallery) + image.getBoundingClientRect().top))
         }
     }
+    const rect = () => images[2].getBoundingClientRect()
+    move(gallery, rect().top + rect().height * 0.3)
+    await next()
+    await next()
+    const imageOffset = () => top(gallery) + rect().top + rect().height * 0.3
+    const startOffset = imageOffset()
+    await window.reader.preview({ marginInline: 18, marginBlock: 32, paragraphSpacing: 1.8 })
+    results.imagePreview = Math.abs(imageOffset() - startOffset)
+    await window.reader.finishPreview({ marginInline: 4, marginBlock: 56, paragraphSpacing: null })
+    results.imageCancel = Math.abs(imageOffset() - startOffset)
     await window.reader.goTo(3)
     const anchor = screenY(frame(3))
     await window.reader.apply({ fontSize: 125, marginInline: 6 })
@@ -186,6 +196,8 @@ export async function checkScrollPlates(devtools, waitFor) {
     assert.ok(result.retryDrift <= 2 && result.reflow <= 2)
     assert.equal(result.sameChapter.length, 48)
     assert.ok(result.sameChapter.every(y => Math.abs(y - 56) <= 2))
+    assert.ok(result.imagePreview <= 2, 'relative image preview drift: ' + result.imagePreview)
+    assert.ok(result.imageCancel <= 2, 'relative image cancel drift: ' + result.imageCancel)
     assert.equal(result.opened, 1)
     assert.deepEqual(result.starts[0], [1, 2, 3], 'begin preparing before the introduction leaves')
     assert.deepEqual(await devtools.evaluate("window.__readerMessages.filter(m => m.type === 'error')"), [])

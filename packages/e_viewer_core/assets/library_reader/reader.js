@@ -7,6 +7,7 @@ import { configureZipDecompression } from './compression.js'
 import { attachIllustrationMargins, attachReaderGestures } from './gestures.js'
 import { markSingleImageDocument, singleImageCSS } from './illustrations.js'
 import { ContinuousReader } from './continuous_reader.js'
+import { markProse, normalizeStyle, proseCSS } from './reader_style.js'
 
 const post = message => window.ReaderBridge?.postMessage(JSON.stringify(message))
 
@@ -18,16 +19,7 @@ window.addEventListener('unhandledrejection', e =>
 const view = document.createElement('foliate-view')
 document.body.append(view)
 
-let settings = {
-    flow: 'paginated',
-    animated: true,
-    marginInline: 6,
-    marginBlock: 40,
-    fontSize: 100,
-    lineHeight: 1.6,
-    foreground: '#1c1c1e',
-    background: '#ffffff',
-}
+let settings = normalizeStyle({})
 
 const getCSS = s => `
     @namespace epub "http://www.idpf.org/2007/ops";
@@ -55,6 +47,7 @@ const getCSS = s => `
     aside[epub|type~="rearnote"] {
         display: none;
     }
+    ${proseCSS(s)}
     ${singleImageCSS(s.flow)}
 `
 
@@ -71,7 +64,7 @@ const applyPaged = () => {
     renderer.setAttribute('max-column-count', '1')
     if (settings.animated) renderer.setAttribute('animated', '')
     else renderer.removeAttribute('animated')
-    renderer.setStyles?.(getCSS(settings))
+    if (!view.isFixedLayout) renderer.setStyles?.(getCSS(settings))
 }
 
 const showImage = src => {
@@ -109,6 +102,7 @@ const getFlow = () => settings.flow
 const onTap = () => post({ type: 'tap' })
 attachIllustrationMargins(view, getFlow, onTap)
 const attach = (doc, continuous) => {
+    if (!view.isFixedLayout) markProse(doc)
     attachReaderGestures(doc, {
         view,
         continuous,
@@ -125,9 +119,11 @@ view.addEventListener('load', ({ detail: { doc } }) => {
 
 // foliate re-emits the same location on every layout pass; the other side
 // only cares when it actually moves.
+let previewSession = null
 let lastCFI = null
 let atEnd = false
 const relocate = detail => {
+    if (previewSession) return
     if (detail.cfi === lastCFI && atEnd === (detail.fraction === 1)) return
     lastCFI = detail.cfi
     atEnd = detail.fraction === 1
@@ -191,15 +187,55 @@ const enqueue = action => {
     return result
 }
 
-const apply = next => {
-    settings = { ...settings, ...next }
+const setStyle = next => {
+    settings = normalizeStyle({ ...settings, ...next })
     document.documentElement.style.background = settings.background
-    if (!ready) return
+}
+
+const renderStyle = async anchor => {
+    const continuous = settings.flow === 'scrolled' && !view.isFixedLayout && !vertical
+    if (continuous !== Boolean(scroll)) await switchMode(anchor ?? scroll?.report() ?? lastCFI)
+    else if (scroll) scroll.apply(settings)
+    else applyPaged()
+}
+
+const apply = next => {
+    if (!ready) return setStyle(next)
     return enqueue(async () => {
-        const continuous = settings.flow === 'scrolled' && !view.isFixedLayout && !vertical
-        if (continuous !== Boolean(scroll)) await switchMode(scroll?.report() ?? lastCFI)
-        else if (scroll) scroll.apply(settings)
-        else applyPaged()
+        setStyle(next)
+        await renderStyle()
+    })
+}
+
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
+
+// All drafts use the same pre-preview anchor. Drop obsolete queued updates,
+// and never feed temporary layout positions back into saved reading progress.
+const preview = (next, finish = false) => {
+    if (!ready) return
+    if (!previewSession) {
+        const bookmark = scroll?.bookmark()
+        previewSession = { bookmark, cfi: bookmark?.cfi ?? lastCFI, revision: 0 }
+    }
+    const session = previewSession
+    const revision = ++session.revision
+    return enqueue(async () => {
+        if (revision !== session.revision) return
+        try {
+            setStyle(next)
+            await renderStyle(session.cfi)
+            await nextFrame()
+            if (revision !== session.revision || view.isFixedLayout) return
+            if (scroll) {
+                if (session.bookmark) scroll.restore(session.bookmark)
+            } else if (session.cfi) {
+                const target = view.resolveNavigation(session.cfi)
+                if (target) await view.renderer.goTo(target)
+            }
+            await nextFrame()
+        } finally {
+            if (finish && revision === session.revision) previewSession = null
+        }
     })
 }
 
@@ -237,6 +273,8 @@ window.reader = {
         })
     },
     apply,
+    preview,
+    finishPreview: next => preview(next, true),
     next: () => switching.then(() => scroll ? scroll.move(1) : view.next()),
     prev: () => switching.then(() => scroll ? scroll.move(-1) : view.prev()),
     goTo: target => switching.then(() => scroll ? scroll.goTo(target) : view.goTo(target)),

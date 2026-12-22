@@ -123,6 +123,34 @@ export class ContinuousReader {
         this.#lastY = this.root.scrollTop
     }
 
+    // Save a section-relative anchor, not a DOM reference. A mode switch can
+    // discard the original iframe while the settings sheet is still open.
+    bookmark() {
+        const cfi = this.report()
+        const position = this.#position
+        if (!cfi || !position) return
+        const { chapter, range, offset } = position
+        const media = range?.startContainer
+        const height = media?.nodeType === 1 ? media.getBoundingClientRect().height : 0
+        return { cfi, index: chapter.index, offset,
+            ratio: height > 0 && offset < 0 ? -offset / height : null }
+    }
+
+    restore(bookmark) {
+        const chapter = this.#chapters.get(bookmark?.index)
+        if (!chapter || this.#navigating || this.#disposed) return
+        const target = this.view.resolveNavigation(bookmark.cfi)
+        if (typeof target?.anchor !== 'function') return
+        const range = target.anchor(chapter.doc)
+        if (!range) return
+        const media = range.startContainer ?? range
+        const height = media.nodeType === 1 ? media.getBoundingClientRect().height : 0
+        const offset = bookmark.ratio != null && height > 0
+            ? -height * bookmark.ratio : bookmark.offset
+        this.#setY(chapter.top + anchorTop(range) - offset)
+        this.report()
+    }
+
     apply(settings) {
         const old = this.#position
         this.settings = settings

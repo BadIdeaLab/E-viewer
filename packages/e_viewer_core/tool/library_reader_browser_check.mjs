@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { checkReaderGestures } from './library_reader_gesture_checks.mjs'
 import { checkReaderIllustrations } from './library_reader_illustration_checks.mjs'
 import { checkScrollPlates } from './library_reader_plate_checks.mjs'
+import { checkReaderStyle } from './library_reader_style_checks.mjs'
 import { checkContinuousReader } from './library_reader_scroll_checks.mjs'
 
 const args = Object.fromEntries(process.argv.slice(2).map(arg => {
@@ -189,6 +190,7 @@ try {
     if (args['--gestures'] === 'true') await checkReaderGestures(devtools)
     if (args['--illustrations'] === 'true') await checkReaderIllustrations(devtools, false)
 
+    if (!userBook && mode === 'native') await checkReaderStyle(devtools)
     const previous = (await messages()).filter(m => m.type === 'relocate').at(-1)?.cfi
     await devtools.evaluate('window.reader.next()')
     await waitFor('page turn', async () => (await messages()).filter(m => m.type === 'relocate').at(-1)?.cfi !== previous)
