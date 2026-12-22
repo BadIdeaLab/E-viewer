@@ -130,5 +130,5 @@ jobs:
           path: dist
       - name: Verify checksums and publish as BadIdeaLab
         env:
-          GH_TOKEN: ${{ secrets.LAB_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.EVIEWER }}
         run: python3 -I .github/scripts/prerelease.py publish

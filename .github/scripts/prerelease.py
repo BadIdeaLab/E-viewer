@@ -78,7 +78,7 @@ def check_target(tag, sha):
 
 def publish(tag, sha, directory):
     files = inventory(directory)
-    require(os.environ.get("GH_TOKEN"), "Configure LAB_RELEASE_TOKEN in prerelease.")
+    require(os.environ.get("GH_TOKEN"), "Configure EVIEWER in prerelease.")
     require(api("user")["login"] == OWNER, "Release identity mismatch.")
     check_target(tag, sha)
     releases = gh("api", "--paginate", f"{API}/releases?per_page=100",

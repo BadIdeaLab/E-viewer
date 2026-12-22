@@ -57,7 +57,7 @@ One-time setup as BadIdeaLab:
 2. Create an expiring fine-grained personal access token owned by BadIdeaLab
    for **only BadIdeaLab/E-viewer**, with Contents: Read and write and
    the required read-only Metadata. Store it as an **environment secret**
-   named `LAB_RELEASE_TOKEN` in `prerelease`. Never put it in source,
+   named `EVIEWER` in `prerelease`. Never put it in source,
    workflow inputs, build logs or chat. Rotate before expiry.
 3. Review the trusted main revision before dispatching. Build jobs receive
    no release token. Both unsigned builds and their checksums must pass
