@@ -520,8 +520,13 @@ void main() {
     'target mismatch blocks import; creating a series then cancelling never writes',
     (tester) async {
       await pump(tester, review: true);
-      final confirm = find.widgetWithText(FilledButton, 'Confirm import');
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      final confirm = find.widgetWithText(
+        FilledButton,
+        'Confirm import (1 book)',
+      );
+      expect(confirm, findsNothing);
+      expect(plan.canImport, isFalse);
+      expect(find.text('Review now (1 group)'), findsOneWidget);
       expect(find.textContaining('Target mismatch'), findsOneWidget);
       await tester.tap(find.text('Harbor'));
       await tester.pumpAndSettle();

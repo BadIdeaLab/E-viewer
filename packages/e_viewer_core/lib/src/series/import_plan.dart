@@ -13,6 +13,10 @@ typedef ImportReport = ({int added, int skipped, List<String> failures});
 
 enum Detection { automatic, filename, metadata, manual }
 
+enum ReviewStep { series, extra, duplicates }
+
+typedef ReviewTarget = ({String groupId, ReviewStep step, String? itemId});
+
 enum ReviewIssue {
   origin,
   author,
@@ -109,7 +113,9 @@ class ImportGroup {
   bool get pending => choice == null;
   SeriesKey? get target =>
       issues.contains(ReviewIssue.origin) ? origin : detected;
-  String get identity => (items.map((i) => i.id).toList()..sort()).join(':');
+  late final String identity = (items.map((i) => i.id).toList()..sort()).join(
+    ':',
+  );
 }
 
 String _leaf(String name) => name.replaceAll('\\', '/').split('/').last.trim();
@@ -152,9 +158,34 @@ class ImportPlan {
   Iterable<ImportItem> get active => items.where((i) => !i.omitted);
   bool conflicts(ImportGroup g) =>
       g.items.any((i) => preview.duplicates.contains(i.id));
-  bool get canImport =>
-      groups.isNotEmpty &&
-      groups.every((g) => !g.pending && (!conflicts(g) || g.keepConflicts));
+  // One actionable destination per group. Resolving it may expose another
+  // decision in the same group, so never queue offsets or old group objects.
+  ReviewTarget? reviewTarget(ImportGroup group) {
+    if (group.pending) {
+      final extra = group.items
+          .where(
+            (item) => item.selection?.target != null && item.conflictingExtras,
+          )
+          .firstOrNull;
+      return (
+        groupId: group.identity,
+        step: extra == null ? ReviewStep.series : ReviewStep.extra,
+        itemId: extra?.id,
+      );
+    }
+    if (conflicts(group) && !group.keepConflicts) {
+      return (
+        groupId: group.identity,
+        step: ReviewStep.duplicates,
+        itemId: null,
+      );
+    }
+    return null;
+  }
+
+  Iterable<ReviewTarget> get pendingReviews =>
+      groups.map(reviewTarget).whereType<ReviewTarget>();
+  bool get canImport => groups.isNotEmpty && pendingReviews.isEmpty;
   SeriesKey? destination(ImportGroup g) => g.target;
   bool inferredFromTitles(ImportGroup g) =>
       g.choice?.automatic == true &&
@@ -397,7 +428,8 @@ class ImportPlan {
     preview = SeriesIndex.build(rows, {..._overrides, ..._corrections});
     for (final g in groups) {
       g.items.sort((a, b) => compareBooks(a.book, b.book, preview.books));
-      g.keepConflicts = acknowledged.contains(_signature(g));
+      g.keepConflicts =
+          !g.pending && conflicts(g) && acknowledged.contains(_signature(g));
     }
   }
 

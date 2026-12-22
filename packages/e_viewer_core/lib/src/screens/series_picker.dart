@@ -53,12 +53,19 @@ class SeriesTargetLabel extends StatelessWidget {
 }
 
 class SeriesTargetButton extends StatelessWidget {
-  const SeriesTargetButton(this.series, {super.key, required this.onPressed});
+  const SeriesTargetButton(
+    this.series, {
+    super.key,
+    required this.onPressed,
+    this.focusNode,
+  });
+  final FocusNode? focusNode;
   final SeriesKey? series;
   final VoidCallback? onPressed;
   @override
   Widget build(BuildContext context) => OutlinedButton(
     onPressed: onPressed,
+    focusNode: focusNode,
     style: OutlinedButton.styleFrom(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),

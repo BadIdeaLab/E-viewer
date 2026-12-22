@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../library_text.dart';
 import '../series/import_plan.dart';
 import '../series/series_index.dart';
+import 'import_review_guide.dart';
 import 'series_picker.dart';
 import 'volume_editor.dart';
 
@@ -14,13 +15,24 @@ class ImportReview extends StatefulWidget {
 }
 
 class _ImportReviewState extends State<ImportReview> {
+  final _guide = ImportReviewGuide();
+  ReviewTarget? _visited;
+
+  @override
+  void dispose() {
+    _guide.dispose();
+    super.dispose();
+  }
+
   final _selected = <String>{};
   ImportPlan get plan => widget.plan;
   String t(String en, String zh) => libraryText(context, en, zh);
 
   @override
   Widget build(BuildContext context) {
-    final total = plan.selected, add = plan.active.length;
+    final todo = plan.pendingReviews.toList();
+    _guide.update(todo.firstOrNull);
+    final add = plan.active.length;
     final omitted = plan.items.where((i) => i.omitted);
     return Scaffold(
       appBar: AppBar(
@@ -39,20 +51,16 @@ class _ImportReviewState extends State<ImportReview> {
       ),
       body: SafeArea(
         child: ListView.builder(
+          controller: _guide.scroll,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           itemCount: plan.groups.length + 1,
           itemBuilder: (context, i) => i == 0
               ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  key: _guide.header,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      t(
-                        '$total selected · $add new',
-                        '$total 本已選取 · 預計新增 $add 本',
-                      ),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    _method(),
+                    _summary(todo.length, add, omitted.length),
+                    if (plan.items.isNotEmpty) _method(),
                     if (_selected.isNotEmpty)
                       TextButton.icon(
                         onPressed: () => _pick(
@@ -72,8 +80,8 @@ class _ImportReviewState extends State<ImportReview> {
                       ExpansionTile(
                         title: Text(
                           t(
-                            'Skipped · ${omitted.length}',
-                            '已略過 · ${omitted.length}',
+                            'Manually skipped · ${omitted.length}',
+                            '手動略過 · ${omitted.length}',
                           ),
                         ),
                         children: [
@@ -103,28 +111,135 @@ class _ImportReviewState extends State<ImportReview> {
         ),
       ),
       bottomNavigationBar: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.all(12),
+        child: _actions(todo, add),
+      ),
+    );
+  }
+
+  String _groups(int n) => n == 1 ? '1 group' : '$n groups';
+
+  Widget _summary(int pending, int add, int omitted) {
+    final total = plan.selected;
+    final skipped = plan.skipped.length + omitted;
+    final failed = plan.invalid.length;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final needsReview = pending > 0;
+    final message = needsReview
+        ? t('${_groups(pending)} to review', '還有 $pending 組需要確認')
+        : add == 0
+        ? t('No new books to import', '沒有可新增的書籍')
+        : t('Ready to import', '可以匯入');
+    final stats = [
+      t('$total selected', '已選 $total 本'),
+      t('$add new', '預計新增 $add 本'),
+      if (skipped > 0) t('$skipped skipped', '已略過 $skipped 本'),
+      if (failed > 0) t('$failed unreadable', '無法讀取 $failed 本'),
+    ];
+    return Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: needsReview
+              ? colors.errorContainer
+              : colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(16),
+        ),
         child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(t('Cancel', '取消')),
+              Row(
+                children: [
+                  Icon(
+                    needsReview
+                        ? Icons.error_outline
+                        : add == 0
+                        ? Icons.info_outline
+                        : Icons.check_circle_outline,
+                    color: needsReview
+                        ? colors.onErrorContainer
+                        : colors.primary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      message,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: needsReview
+                            ? colors.onErrorContainer
+                            : colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.library_add_outlined),
-                  onPressed: plan.canImport
-                      ? () => Navigator.pop(context, true)
-                      : null,
-                  label: Text(t('Confirm import', '確認匯入')),
+              const SizedBox(height: 6),
+              Text(
+                stats.join(' · '),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: needsReview
+                      ? colors.onErrorContainer
+                      : colors.onSurfaceVariant,
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _actions(List<ReviewTarget> todo, int add) {
+    void cancel() => Navigator.pop(context, false);
+    if (add == 0) {
+      return OutlinedButton.icon(
+        onPressed: cancel,
+        icon: const Icon(Icons.arrow_back),
+        label: Text(t('Back', '返回')),
+      );
+    }
+
+    final first = todo.firstOrNull;
+    final count = todo.length;
+    final next = _visited != null && _visited != first;
+    final String label;
+    final VoidCallback onPressed;
+    if (first != null) {
+      label = next
+          ? t('Next review (${_groups(count)})', '下一個待確認（$count 組）')
+          : t('Review now (${_groups(count)})', '前往確認（$count 組）');
+      onPressed = () {
+        _visited = first;
+        _guide.reveal(plan);
+      };
+    } else {
+      label = t(
+        'Confirm import ($add ${add == 1 ? 'book' : 'books'})',
+        '確認匯入（$add 本）',
+      );
+      onPressed = () {
+        if (plan.canImport) Navigator.pop(context, true);
+      };
+    }
+
+    return Row(
+      children: [
+        TextButton(onPressed: cancel, child: Text(t('Cancel', '取消'))),
+        const SizedBox(width: 8),
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: onPressed,
+            icon: Icon(
+              first == null ? Icons.library_add_outlined : Icons.manage_search,
+            ),
+            label: Text(label, textAlign: TextAlign.center),
+          ),
+        ),
+      ],
     );
   }
 
@@ -291,27 +406,76 @@ class _ImportReviewState extends State<ImportReview> {
     );
   }
 
+  Widget _required(ReviewStep step) {
+    final theme = Theme.of(context);
+    final instruction = switch (step) {
+      ReviewStep.series => t(
+        'Choose a target series or keep standalone.',
+        '請選擇目標系列或保留為單行本',
+      ),
+      ReviewStep.extra => t(
+        'Choose an extra title for each flagged book.',
+        '請為標示的書籍選擇番外名稱',
+      ),
+      ReviewStep.duplicates => t(
+        'Keep both editions or edit the volume?',
+        '同卷是否仍要保留？也可以修改卷次',
+      ),
+    };
+    return Row(
+      children: [
+        Icon(Icons.error_outline, color: theme.colorScheme.error),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '${t('Review required', '需要確認')} · $instruction',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _group(ImportGroup g) {
     final theme = Theme.of(context);
     final key = plan.destination(g);
     final existing = plan.existingCount(key);
     final count = g.items.length;
-    final needsChoice = g.choice == null;
+    final target = plan.reviewTarget(g);
+    final needsChoice = g.pending;
+    final duplicate = plan.conflicts(g);
     final positions = g.items.map((i) => plan.preview.books[i.id]!.position);
     final main = positions.where((p) => p.number != null).length;
     final extras = positions.where((p) => p.isExtra).length;
     return Card(
-      key: ValueKey(g.identity),
+      key: _guide.rowKey(g),
+      shape: target == null
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.colorScheme.error, width: 2),
+            ),
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (target != null) _required(target.step),
             _method(g),
             Text(t('Target series', '目標系列'), style: theme.textTheme.labelLarge),
             const SizedBox(height: 6),
-            SeriesTargetButton(key, onPressed: () => _pick(g.items, g)),
+            _guide.action(
+              g,
+              ReviewStep.series,
+              (focus) => SeriesTargetButton(
+                key,
+                focusNode: focus,
+                onPressed: () => _pick(g.items, g),
+              ),
+            ),
             if (needsChoice)
               _review(g)
             else if (key != null && existing == 0)
@@ -334,24 +498,38 @@ class _ImportReviewState extends State<ImportReview> {
                   '已有 $existing 本 · 正篇 $main · 番外 $extras · 未指定 ${count - main - extras}',
                 ),
               ),
-            if (plan.conflicts(g))
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  t(
-                    'Duplicate volume or extra. Keep both editions.',
-                    '卷號或番外名稱重複，確認保留不同版本',
+            if (duplicate && !needsChoice)
+              _guide.action(
+                g,
+                ReviewStep.duplicates,
+                (focus) => CheckboxListTile(
+                  focusNode: focus,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    t(
+                      'Duplicate volume or extra. Keep both editions.',
+                      '卷號或番外名稱重複，確認保留不同版本',
+                    ),
                   ),
+                  value: g.keepConflicts,
+                  onChanged: (v) => setState(() => g.keepConflicts = v == true),
                 ),
-                value: g.keepConflicts,
-                onChanged: (v) => setState(() => g.keepConflicts = v == true),
+              ),
+            if (duplicate && needsChoice)
+              Text(
+                t(
+                  'Duplicate volume or extra. Check after assigning.',
+                  '卷號或番外名稱重複，完成上方確認後再核對。',
+                ),
               ),
             if (count == 1)
               _volume(g.items.single, g)
             else
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                initiallyExpanded: needsChoice || plan.conflicts(g),
+                controller: _guide.expansion(g),
+                expansionAnimationStyle: AnimationStyle.noAnimation,
+                initiallyExpanded: needsChoice || duplicate,
                 title: Text(t('Review $count books', '核對 $count 本書')),
                 children: [for (final item in g.items) _volume(item, g)],
               ),
@@ -431,21 +609,39 @@ class _ImportReviewState extends State<ImportReview> {
         if (item.suggestion case final match?
             when match.shortened && item.edited == null)
           Text(t('Shared prefix: ${match.cut}', '共同前綴：${match.cut}')),
-        if (item.conflictingExtras)
+        if (item.conflictingExtras) ...[
+          Text(
+            t('Choose an extra title', '請選擇番外名稱'),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
           Wrap(
             spacing: 8,
             children: [
-              for (final option in [
-                (t('Filename', '檔名'), item.fileExtra!.hint.value),
-                (t('EPUB title', '書內書名'), item.titleExtra!.hint.value),
-              ])
-                OutlinedButton(
-                  onPressed: () =>
-                      setState(() => plan.setPosition(item, option.$2)),
-                  child: Text('${option.$1}: ${option.$2.label}'),
+              _guide.action(
+                group,
+                ReviewStep.extra,
+                (focus) => OutlinedButton(
+                  focusNode: focus,
+                  onPressed: () => setState(
+                    () => plan.setPosition(item, item.fileExtra!.hint.value),
+                  ),
+                  child: Text(
+                    '${t('Filename', '檔名')}: ${item.fileExtra!.hint.value.label}',
+                  ),
                 ),
+                itemId: item.id,
+              ),
+              OutlinedButton(
+                onPressed: () => setState(
+                  () => plan.setPosition(item, item.titleExtra!.hint.value),
+                ),
+                child: Text(
+                  '${t('EPUB title', '書內書名')}: ${item.titleExtra!.hint.value.label}',
+                ),
+              ),
             ],
           ),
+        ],
         TextButton.icon(
           onPressed: () async {
             final choice = await editPosition(
