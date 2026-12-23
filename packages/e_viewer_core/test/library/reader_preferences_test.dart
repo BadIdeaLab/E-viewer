@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
-    'legacy preference stays untouched until save and cards survive reopening',
+    'legacy preference stays untouched until save and shared settings survive reopening',
     () async {
       final temp = await Directory.systemTemp.createTemp('reader_styles_');
       addTearDown(() => temp.delete(recursive: true));
@@ -33,9 +33,15 @@ void main() {
         await repo.savePreference('reader', old);
         final prefs = ReaderPreferences.decode(await repo.preference('reader'));
         final draft = prefs.draft()..activeTheme = ReaderTheme.forest;
-        draft.style = draft.style.measure(Measure.paragraphSpacing, 1.5);
+        draft.typography = draft.typography.measure(
+          Measure.paragraphSpacing,
+          1.5,
+        );
         draft.customize(background: const Color(0xffeeeedd));
-        draft.style = draft.style.measure(Measure.letterSpacing, 0.08);
+        draft.typography = draft.typography.measure(
+          Measure.letterSpacing,
+          0.08,
+        );
         expect(await repo.preference('reader'), old);
         await repo.savePreference('reader', draft.encode());
       });
@@ -45,17 +51,14 @@ void main() {
         expect((jsonDecode(saved) as Map).containsKey('theme'), isFalse);
         final prefs = ReaderPreferences.decode(saved);
         expect(prefs.activeTheme, ReaderTheme.custom);
-        expect(prefs.style[Measure.letterSpacing], 0.08);
-        expect(prefs.style.background, const Color(0xffeeeedd));
-        expect(
-          prefs.styleFor(ReaderTheme.forest)[Measure.paragraphSpacing],
-          1.5,
-        );
-        expect(
-          prefs.styleFor(ReaderTheme.forest)[Measure.letterSpacing],
-          isNull,
-        );
-        expect(prefs.styleFor(ReaderTheme.sepia)[Measure.fontSize], 113);
+        expect(prefs.typography[Measure.letterSpacing], 0.08);
+        expect(prefs.colors.background, const Color(0xffeeeedd));
+        for (final theme in ReaderTheme.values) {
+          prefs.activeTheme = theme;
+          expect(prefs.typography[Measure.paragraphSpacing], 1.5);
+          expect(prefs.typography[Measure.letterSpacing], 0.08);
+          expect(prefs.typography[Measure.fontSize], 113);
+        }
       });
     },
   );
@@ -78,18 +81,24 @@ void main() {
         }),
       );
       expect(prefs.activeTheme, theme);
-      expect(prefs.style.background, theme.defaults.background);
+      expect(prefs.colors.background, theme.defaults.background);
       final json = jsonDecode(prefs.encode()) as Map;
       expect(
         json.keys,
-        unorderedEquals(['activeTheme', 'themes', 'scrolled', 'animated']),
+        unorderedEquals([
+          'activeTheme',
+          'typography',
+          'customColors',
+          'scrolled',
+          'animated',
+        ]),
       );
       final saved = ReaderPreferences.decode(prefs.encode());
       expect(saved.webSettings, prefs.webSettings);
-      expect(saved.style[Measure.fontSize], 135.5);
-      expect(saved.style[Measure.lineHeight], 1.72);
-      expect(saved.style[Measure.marginInline], 7.5);
-      expect(saved.style[Measure.marginBlock], 22);
+      expect(saved.typography[Measure.fontSize], 135.5);
+      expect(saved.typography[Measure.lineHeight], 1.72);
+      expect(saved.typography[Measure.marginInline], 7.5);
+      expect(saved.typography[Measure.marginBlock], 22);
       expect(saved.scrolled, isTrue);
       expect(saved.animated, isFalse);
     }
@@ -121,20 +130,20 @@ void main() {
         }),
       );
       expect(prefs.activeTheme, ReaderTheme.light);
-      expect(prefs.style[Measure.fontSize], 100);
-      expect(prefs.style[Measure.lineHeight], 2.1);
-      expect(prefs.style[Measure.marginBlock], 40);
-      expect(prefs.style[Measure.letterSpacing], isNull);
-      expect(prefs.style[Measure.textIndent], 1.5);
-      expect(prefs.style.alignment, ReaderAlignment.original);
-      expect(prefs.style.foreground, ReaderTheme.light.defaults.foreground);
-      expect(prefs.style.font, ReaderFont.original);
+      expect(prefs.typography[Measure.fontSize], 100);
+      expect(prefs.typography[Measure.lineHeight], 2.1);
+      expect(prefs.typography[Measure.marginBlock], 40);
+      expect(prefs.typography[Measure.letterSpacing], isNull);
+      expect(prefs.typography[Measure.textIndent], 1.5);
+      expect(prefs.typography.alignment, ReaderAlignment.original);
+      expect(prefs.colors.foreground, ReaderTheme.light.defaults.foreground);
+      expect(prefs.typography.font, ReaderFont.original);
       expect(
-        prefs.styleFor(ReaderTheme.custom).foreground,
+        prefs.colorsFor(ReaderTheme.custom).foreground,
         ReaderTheme.custom.defaults.foreground,
       );
       expect(
-        prefs.styleFor(ReaderTheme.custom).background,
+        prefs.colorsFor(ReaderTheme.custom).background,
         const Color(0xff123456),
       );
     },
@@ -148,10 +157,10 @@ void main() {
       Measure.textIndent,
     ]) {
       for (final value in [key.max, 0.0, null]) {
-        prefs.style = prefs.style.measure(key, value);
-        expect(ReaderPreferences.decode(prefs.encode()).style[key], value);
+        prefs.typography = prefs.typography.measure(key, value);
+        expect(ReaderPreferences.decode(prefs.encode()).typography[key], value);
         expect(prefs.webSettings[key.name], value);
-        expect(prefs.style[Measure.lineHeight], 1.6);
+        expect(prefs.typography[Measure.lineHeight], 1.6);
       }
     }
   });
@@ -159,7 +168,7 @@ void main() {
   test('draft isolates cards, reset, custom palette and global switches', () {
     final initial = ReaderPreferences();
     final draft = initial.draft()..scrolled = true;
-    draft.style = draft.style
+    draft.typography = draft.typography
         .measure(Measure.paragraphSpacing, 1)
         .copyWith(
           bold: true,
@@ -168,23 +177,95 @@ void main() {
         );
     draft.customize(background: const Color(0xff123456));
     expect(draft.activeTheme, ReaderTheme.custom);
-    expect(draft.style[Measure.paragraphSpacing], 1);
-    draft.style = draft.style.measure(Measure.paragraphSpacing, 2);
+    expect(draft.typography[Measure.paragraphSpacing], 1);
+    draft.typography = draft.typography.measure(Measure.paragraphSpacing, 2);
     draft.activeTheme = ReaderTheme.forest;
-    draft.style = draft.style.measure(Measure.letterSpacing, 0.12);
-    draft.reset();
+    draft.typography = draft.typography.measure(Measure.letterSpacing, 0.12);
     final saved = ReaderPreferences.decode(draft.encode());
-    expect(saved.style[Measure.letterSpacing], isNull);
-    expect(saved.styleFor(ReaderTheme.light)[Measure.paragraphSpacing], 1);
-    expect(saved.styleFor(ReaderTheme.custom)[Measure.paragraphSpacing], 2);
-    expect(saved.styleFor(ReaderTheme.custom).font, ReaderFont.serif);
-    expect(saved.styleFor(ReaderTheme.custom).bold, isTrue);
-    expect(saved.styleFor(ReaderTheme.custom).alignment, ReaderAlignment.start);
-    expect(saved.scrolled, isTrue);
-    expect(initial.scrolled, isFalse);
-    expect(initial.style[Measure.paragraphSpacing], isNull);
     for (final theme in ReaderTheme.values) {
+      saved.activeTheme = theme;
+      expect(saved.typography[Measure.letterSpacing], 0.12);
+      expect(saved.typography[Measure.paragraphSpacing], 2);
+      expect(saved.typography.font, ReaderFont.serif);
+      expect(saved.typography.bold, isTrue);
+      expect(saved.typography.alignment, ReaderAlignment.start);
       expect(theme.defaults.contrast, greaterThan(4.5));
     }
+    saved.resetTypography();
+    expect(saved.typography[Measure.letterSpacing], isNull);
+    expect(saved.colors.background, const Color(0xff123456));
+    expect(saved.colors.foreground, ReaderTheme.light.defaults.foreground);
+    saved.typography = saved.typography.measure(Measure.fontSize, 129);
+    saved.resetCustomColors();
+    expect(saved.colors.background, ReaderTheme.custom.defaults.background);
+    expect(saved.typography[Measure.fontSize], 129);
+    expect(saved.scrolled, isTrue);
+    expect(initial.scrolled, isFalse);
+    expect(initial.typography[Measure.paragraphSpacing], isNull);
+  });
+
+  test(
+    'alpha.3 uses the saved card layout and preserves custom colors only',
+    () {
+      final old = ReaderPreferences.decode(
+        jsonEncode({
+          'activeTheme': 'sepia',
+          'themes': {
+            'sepia': {'fontSize': 125, 'letterSpacing': 0, 'justify': false},
+            'night': {'fontSize': 90, 'bold': true},
+            'custom': {
+              'foreground': '#123abc',
+              'background': '#fedcba',
+              'fontSize': 80,
+            },
+          },
+        }),
+      );
+      expect(old.needsMerge, isTrue);
+      final draft = old.draft()..activeTheme = ReaderTheme.night;
+      expect(draft.typography[Measure.fontSize], 125);
+      expect(draft.typography[Measure.letterSpacing], 0);
+      expect(draft.typography.bold, isFalse);
+      expect(draft.typography.alignment, ReaderAlignment.start);
+      draft.typography = draft.typography.measure(Measure.fontSize, 135);
+      expect(old.typography[Measure.fontSize], 125);
+      final json = jsonDecode(draft.encode()) as Map;
+      expect(json.containsKey('themes'), isFalse);
+      expect(json['customColors'], {
+        'foreground': '#123abc',
+        'background': '#fedcba',
+      });
+      expect(json['typography'], isNot(contains('foreground')));
+      final saved = ReaderPreferences.decode(draft.encode());
+      expect(saved.needsMerge, isFalse);
+      expect(saved.activeTheme, ReaderTheme.night);
+      saved.activeTheme = ReaderTheme.sepia;
+      expect(saved.typography[Measure.fontSize], 135);
+      saved.activeTheme = ReaderTheme.custom;
+      expect(saved.webSettings['foreground'], '#123abc');
+      expect(saved.typography[Measure.fontSize], 135);
+    },
+  );
+
+  test('only divergent saved layouts require consent, not palette differences', () {
+    expect(
+      ReaderPreferences.decode(
+        '{"activeTheme":"custom","themes":{"custom":{"foreground":"#bbbbbb"},"forest":{"fontSize":100}}}',
+      ).needsMerge,
+      isFalse,
+    );
+    expect(
+      ReaderPreferences.decode(
+        '{"activeTheme":"forest","themes":{"custom":{"textIndent":0}}}',
+      ).needsMerge,
+      isTrue,
+    );
+    final prefs = ReaderPreferences.decode(
+      '{"activeTheme":"custom","typography":{"letterSpacing":0,"fontSize":999},"customColors":{"foreground":"url()","background":"#112233"}}',
+    );
+    expect(prefs.typography[Measure.letterSpacing], 0);
+    expect(prefs.typography[Measure.fontSize], 100);
+    expect(prefs.colors.foreground, ReaderTheme.custom.defaults.foreground);
+    expect(prefs.colors.background, const Color(0xff112233));
   });
 }

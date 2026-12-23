@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeStyle, proseCSS } from '../../assets/library_reader/reader_style.js'
+import { needsReflow, normalizeStyle, proseCSS } from '../../assets/library_reader/reader_style.js'
 
 test('as published is different from explicitly clearing a property', () => {
     assert.equal(proseCSS(normalizeStyle({})), '')
@@ -31,4 +31,14 @@ test('only bounded values and known font names reach the CSS', () => {
     assert.match(css, /margin-block-start: 2em/)
     assert.match(css, /letter-spacing: 0.3em/)
     assert.match(css, /text-indent: 3em/)
+})
+
+test('only geometry changes reflow normalized settings', () => {
+    const source = normalizeStyle({})
+    const paint = normalizeStyle({ foreground: '#abcdef', background: '#202020', animated: false })
+    assert.equal(needsReflow(source, paint), false)
+    assert.equal(needsReflow(source, source), false)
+    for (const change of [{ letterSpacing: 0 }, { bold: true }, { marginBlock: 0 },
+        { fontSize: 125 }, { flow: 'scrolled' }, { justify: false }, { fontFamily: 'mono' }])
+        assert.equal(needsReflow(source, normalizeStyle({ ...paint, ...change })), true)
 })

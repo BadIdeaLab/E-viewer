@@ -7,7 +7,7 @@ import { configureZipDecompression } from './compression.js'
 import { attachIllustrationMargins, attachReaderGestures } from './gestures.js'
 import { markSingleImageDocument, singleImageCSS } from './illustrations.js'
 import { ContinuousReader } from './continuous_reader.js'
-import { markProse, normalizeStyle, proseCSS } from './reader_style.js'
+import { markProse, needsReflow, normalizeStyle, proseCSS } from './reader_style.js'
 
 const post = message => window.ReaderBridge?.postMessage(JSON.stringify(message))
 
@@ -25,14 +25,15 @@ const getCSS = s => `
     @namespace epub "http://www.idpf.org/2007/ops";
     html {
         font-size: ${s.fontSize}% !important;
-        color: ${s.foreground} !important;
-        background: ${s.background} !important;
+        color: var(--reader-ink) !important;
+        background: var(--reader-paper) !important;
     }
     body {
         color: inherit !important;
         background: none !important;
     }
-    a:link { color: inherit; }
+    a:any-link { color: inherit; text-decoration: underline; }
+    ::selection { color: var(--reader-paper); background: var(--reader-ink); }
     p, li, blockquote, dd {
         line-height: ${s.lineHeight} !important;
     }
@@ -101,8 +102,16 @@ const reportError = error => post({ type: 'error', message: String(error?.messag
 const getFlow = () => settings.flow
 const onTap = () => post({ type: 'tap' })
 attachIllustrationMargins(view, getFlow, onTap)
+const paintDocument = doc => {
+    const style = doc.documentElement.style
+    style.setProperty('--reader-ink', settings.foreground, 'important')
+    style.setProperty('--reader-paper', settings.background, 'important')
+}
 const attach = (doc, continuous) => {
-    if (!view.isFixedLayout) markProse(doc)
+    if (!view.isFixedLayout) {
+        paintDocument(doc)
+        markProse(doc)
+    }
     attachReaderGestures(doc, {
         view,
         continuous,
@@ -187,9 +196,31 @@ const enqueue = action => {
     return result
 }
 
-const setStyle = next => {
-    settings = normalizeStyle({ ...settings, ...next })
-    document.documentElement.style.background = settings.background
+// Compare inside the serialized task, never against a draft still in the queue.
+const setStyle = (next, session) => {
+    const previous = settings
+    const draft = normalizeStyle({ ...previous, ...next })
+    const reflow = needsReflow(previous, draft)
+    // Painting can update the active chapter's margins too. Sample the old
+    // visible line once, before either the palette or the layout is applied.
+    if (reflow && session && !session.anchored) {
+        session.bookmark = scroll?.bookmark()
+        session.cfi = session.bookmark?.cfi ?? lastCFI
+        session.anchored = true
+    }
+    settings = draft
+    const root = document.documentElement.style
+    root.background = settings.background
+    root.setProperty('--reader-paper', settings.background)
+    if (!ready) return false
+    if (previous.animated !== settings.animated && !scroll)
+        view.renderer?.toggleAttribute('animated', settings.animated)
+    if (!view.isFixedLayout && (previous.foreground !== settings.foreground ||
+        previous.background !== settings.background)) {
+        if (scroll) scroll.paint(settings, paintDocument)
+        else for (const { doc } of view.renderer.getContents()) paintDocument(doc)
+    }
+    return reflow
 }
 
 const renderStyle = async anchor => {
@@ -200,10 +231,12 @@ const renderStyle = async anchor => {
 }
 
 const apply = next => {
-    if (!ready) return setStyle(next)
-    return enqueue(async () => {
+    if (!ready) {
         setStyle(next)
-        await renderStyle()
+        return
+    }
+    return enqueue(async () => {
+        if (setStyle(next)) await renderStyle()
     })
 }
 
@@ -214,18 +247,19 @@ const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
 const preview = (next, finish = false) => {
     if (!ready) return
     if (!previewSession) {
-        const bookmark = scroll?.bookmark()
-        previewSession = { bookmark, cfi: bookmark?.cfi ?? lastCFI, revision: 0 }
+        previewSession = { revision: 0 }
     }
     const session = previewSession
     const revision = ++session.revision
     return enqueue(async () => {
         if (revision !== session.revision) return
         try {
-            setStyle(next)
+            // Palette changes do not sample progress, resize, reload or navigate.
+            if (!setStyle(next, session)) return
+            // Finish an in-flight reflow even if a color-only draft supersedes it.
             await renderStyle(session.cfi)
             await nextFrame()
-            if (revision !== session.revision || view.isFixedLayout) return
+            if (view.isFixedLayout) return
             if (scroll) {
                 if (session.bookmark) scroll.restore(session.bookmark)
             } else if (session.cfi) {
@@ -251,6 +285,7 @@ window.reader = {
         await view.open(url)
         // Only hide the already-registered transform target. Keep methods
         // bound to the original book (e.g. media overlays use private fields).
+        view.toggleAttribute('data-reflowable', !view.isFixedLayout)
         reusableBook = new Proxy(view.book, {
             get(book, key) {
                 if (key === 'transformTarget') return null
@@ -274,7 +309,15 @@ window.reader = {
     },
     apply,
     preview,
-    finishPreview: next => preview(next, true),
+    async finishPreview(next, request) {
+        try {
+            await preview(next, true)
+            if (request != null) post({ type: 'previewFinished', request, ok: true })
+        } catch (error) {
+            if (request == null) throw error
+            post({ type: 'previewFinished', request, ok: false })
+        }
+    },
     next: () => switching.then(() => scroll ? scroll.move(1) : view.next()),
     prev: () => switching.then(() => scroll ? scroll.move(-1) : view.prev()),
     goTo: target => switching.then(() => scroll ? scroll.goTo(target) : view.goTo(target)),

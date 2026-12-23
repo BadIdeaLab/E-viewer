@@ -60,6 +60,11 @@ export const normalizeStyle = s => ({
     background: rgb(s.background, '#ffffff'),
 })
 
+// Both inputs are normalized. Adding a new layout property must opt into
+// the cheap path explicitly if (and only if) it never affects geometry.
+export const needsReflow = (current, next) => Object.keys(next).some(key =>
+    key !== 'background' && key !== 'foreground' && key !== 'animated' && current[key] !== next[key])
+
 export function proseCSS(s) {
     const rules = []
     const font = fonts.get(s.fontFamily)

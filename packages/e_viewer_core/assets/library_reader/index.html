@@ -16,6 +16,10 @@ foliate-view {
     width: 100%;
     height: 100%;
 }
+/* The paginator copies a chapter's paper behind the page margins. */
+foliate-view[data-reflowable]::part(filter) {
+    background-color: var(--reader-paper) !important;
+}
 </style>
 <script type="module" src="reader.js"></script>
 </head>

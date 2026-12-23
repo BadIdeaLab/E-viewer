@@ -6,6 +6,31 @@ import '../library_text.dart';
 import '../reader_preferences.dart';
 import 'reader_style_controls.dart';
 
+Future<ReaderPreferences?> showReaderSettings({
+  required BuildContext context,
+  required ReaderPreferences current,
+  required bool fixedLayout,
+  required ValueChanged<ReaderPreferences> onPreview,
+  required Future<void> Function(ReaderPreferences) onSave,
+}) => showModalBottomSheet<ReaderPreferences>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  isDismissible: false,
+  enableDrag: false,
+  showDragHandle: false,
+  elevation: 0,
+  barrierColor: Colors.transparent,
+  backgroundColor: Colors.transparent,
+  constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width),
+  builder: (_) => ReaderSettingsSheet(
+    current: current,
+    fixedLayout: fixedLayout,
+    onPreview: onPreview,
+    onSave: onSave,
+  ),
+);
+
 class ReaderSettingsSheet extends StatefulWidget {
   const ReaderSettingsSheet({
     super.key,
@@ -29,9 +54,11 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   bool _saving = false;
   bool _failed = false;
   Timer? _timer;
-  double _drag = 0;
+  double _expansion = 0;
+  bool _dragging = false;
+  bool _confirmed = false;
   String t(String en, String zh) => libraryText(context, en, zh);
-  ReaderStyle get _style => _draft.style;
+  ReaderTypography get _style => _draft.typography;
 
   @override
   void dispose() {
@@ -46,13 +73,54 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   }
 
   void _preview() {
+    if (!mounted || _saving || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _timer?.cancel();
     widget.onPreview(_draft.draft());
+  }
+
+  Future<bool> _confirmMerge() async {
+    final name = _name(widget.current.activeTheme);
+    return await showDialog<bool>(
+          context: context,
+          useRootNavigator: false,
+          builder: (context) => AlertDialog(
+            scrollable: true,
+            title: Text(t('Use one layout for all colors?', '所有配色共用排版？')),
+            content: Text(
+              t(
+                'Your draft started with the “$name” layout. Saving replaces all other saved layouts with this draft. Custom colors are kept.',
+                '這次調整以「$name」的排版為起點。儲存後所有配色都會使用目前的排版，其他配色原有的排版將無法復原。自訂兩色會保留。',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(t('Keep editing', '返回調整')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(t('Merge & save', '合併並儲存')),
+              ),
+            ],
+          ),
+        ) ??
+        false;
   }
 
   Future<void> _finish() async {
     if (_saving) return;
     _timer?.cancel();
+    if (_draft.encode() == widget.current.encode()) {
+      Navigator.pop(context);
+      return;
+    }
+    if (widget.current.needsMerge && !_confirmed) {
+      _preview();
+      _confirmed = await _confirmMerge();
+      if (!_confirmed || !mounted) return;
+    }
     setState(() {
       _saving = true;
       _failed = false;
@@ -80,19 +148,36 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     ReaderTheme.custom => t('Custom', '自訂'),
   };
 
-  Widget _header() {
+  void _snap(bool expanded) {
+    setState(() {
+      _dragging = false;
+      _expansion = expanded ? 1 : 0;
+    });
+  }
+
+  Widget _header(double travel) {
     final theme = Theme.of(context);
-    final heading = _panel?.title(context) ?? t('Themes & settings', '主題與設定');
+    final heading = _panel?.title(context) ?? t('Reading settings', '閱讀設定');
+    final expanded = _expansion >= 0.5;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: (_) => _drag = 0,
-      onVerticalDragUpdate: (event) => _drag += event.delta.dy,
-      onVerticalDragEnd: (event) {
-        if (!_saving && (_drag > 48 || (event.primaryVelocity ?? 0) > 550)) {
-          Navigator.pop(context);
-        }
+      onVerticalDragStart: (_) => setState(() => _dragging = true),
+      onVerticalDragUpdate: (event) {
+        if (travel <= 0) return;
+        setState(
+          () => _expansion = (_expansion - event.delta.dy / travel).clamp(
+            0.0,
+            1.0,
+          ),
+        );
       },
+      onVerticalDragEnd: (event) {
+        final speed = event.primaryVelocity ?? 0;
+        _snap(speed.abs() > 550 ? speed < 0 : _expansion >= 0.5);
+      },
+      onVerticalDragCancel: () => _snap(_expansion >= 0.5),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Container(
             width: 36,
@@ -116,10 +201,17 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                 child: Text(
                   heading,
                   textAlign: TextAlign.center,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium,
                 ),
+              ),
+              IconButton(
+                tooltip: expanded
+                    ? t('Collapse settings', '收合設定')
+                    : t('Expand settings', '展開設定'),
+                onPressed: () => _snap(!expanded),
+                icon: Icon(expanded ? Icons.expand_more : Icons.expand_less),
               ),
               TextButton(
                 onPressed: _finish,
@@ -134,103 +226,142 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final panel = _panel;
     return PopScope<ReaderPreferences>(
-      canPop: !_saving && panel == null,
+      canPop: !_saving && _panel == null,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped && !_saving && panel != null) setState(() => _panel = null);
+        if (!popped && !_saving && _panel != null) {
+          setState(() => _panel = null);
+        }
       },
       child: SafeArea(
         top: false,
         child: AbsorbPointer(
           absorbing: _saving,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.79,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _header(),
-                if (_saving) const LinearProgressIndicator(),
-                if (_failed)
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      t('Could not save. Retry or cancel.', '無法儲存，請重試或取消。'),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final height = constraints.maxHeight;
+              final minimum = 110 + MediaQuery.textScalerOf(context).scale(44);
+              final short = (height * 0.35).clamp(
+                minimum.clamp(0.0, height * 0.80),
+                height,
+              );
+              final tall = (height * 0.70).clamp(short, height);
+              final travel = tall - short;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  GestureDetector(
+                    excludeFromSemantics: true,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _snap(false),
+                  ),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: AnimatedContainer(
+                      key: const ValueKey('reader-settings-panel'),
+                      duration: _dragging
+                          ? Duration.zero
+                          : const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      height: short + travel * _expansion,
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: Material(
+                        color: Theme.of(context).colorScheme.surface,
+                        elevation: 6,
+                        clipBehavior: Clip.antiAlias,
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(22),
+                        ),
+                        child: Column(
+                          children: [
+                            _header(travel),
+                            if (_saving)
+                              const LinearProgressIndicator()
+                            else
+                              const Divider(height: 1),
+                            if (_failed)
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                  t(
+                                    'Could not save. Retry or cancel.',
+                                    '無法儲存，請重試或取消。',
+                                  ),
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.error,
+                                  ),
+                                ),
+                              ),
+                            Expanded(child: _controls()),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                const Divider(height: 1),
-                Flexible(
-                  child: SingleChildScrollView(
-                    key: ValueKey(panel),
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (widget.fixedLayout)
-                          Text(
-                            t(
-                              'Fixed layout: page typography and colors are set by the book.',
-                              '固定版面由原書決定，排版與配色只會套用至可重排書籍。',
-                            ),
-                          ),
-                        if (panel == null)
-                          ..._topLevel()
-                        else ...[
-                          Text(
-                            t('Preview · sample text', '預覽 · 範例文字'),
-                            style: Theme.of(context).textTheme.labelMedium,
-                          ),
-                          const SizedBox(height: 6),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight:
-                                  MediaQuery.sizeOf(context).height * 0.24,
-                            ),
-                            child: SingleChildScrollView(
-                              child: ReadingSample(_style),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          ReaderStyleControls(
-                            panel: panel,
-                            draft: _draft,
-                            changed: _changed,
-                            endDrag: _preview,
-                          ),
-                        ],
-                        const Divider(),
-                        TextButton.icon(
-                          icon: const Icon(Icons.restart_alt),
-                          label: Text(t('Reset this theme', '重置本主題')),
-                          onPressed: () {
-                            _draft.reset();
-                            _changed();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
   }
 
+  Widget _controls() {
+    final panel = _panel;
+    return SingleChildScrollView(
+      key: ValueKey(panel),
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.fixedLayout)
+            Text(
+              t(
+                'Fixed layout: page typography and colors are set by the book.',
+                '固定版面由原書決定，排版與配色只會套用至可重排書籍。',
+              ),
+            ),
+          if (panel == null)
+            ..._topLevel()
+          else
+            ReaderStyleControls(
+              panel: panel,
+              draft: _draft,
+              changed: _changed,
+              endDrag: _preview,
+            ),
+          if (panel != StylePanel.colors)
+            TextButton.icon(
+              icon: const Icon(Icons.restart_alt),
+              label: Text(t('Reset typography', '重置排版')),
+              onPressed: () {
+                _draft.resetTypography();
+                _changed();
+              },
+            ),
+          if ((panel == null || panel == StylePanel.colors) &&
+              _draft.activeTheme == ReaderTheme.custom)
+            TextButton.icon(
+              icon: const Icon(Icons.palette_outlined),
+              label: Text(t('Reset custom colors', '重置自訂配色')),
+              onPressed: () {
+                setState(_draft.resetCustomColors);
+                _preview();
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _topLevel() {
     final value = _style[Measure.fontSize]!;
-    final current = _draft.activeTheme;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     void resize(double delta) {
-      _draft.style = _style.measure(
+      _draft.typography = _style.measure(
         Measure.fontSize,
         (value + delta).clamp(60, 220).toDouble(),
       );
@@ -292,7 +423,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       ),
       const Divider(),
       Text(
-        _name(current),
+        t('All colors share one layout', '所有配色共用排版'),
         style: theme.textTheme.labelLarge?.copyWith(color: colors.primary),
       ),
       for (final item in StylePanel.values)
@@ -314,7 +445,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
 
   Widget _card(ReaderTheme theme, ColorScheme colors) {
     final selected = theme == _draft.activeTheme;
-    final sample = _draft.styleFor(theme);
+    final sample = _draft.colorsFor(theme);
     return Semantics(
       selected: selected,
       child: Material(
@@ -329,8 +460,9 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
-            _draft.activeTheme = theme;
-            _changed();
+            if (selected) return;
+            setState(() => _draft.activeTheme = theme);
+            _preview();
           },
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
@@ -346,9 +478,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                           style: TextStyle(
                             fontSize: 20,
                             color: sample.foreground,
-                            fontWeight: sample.bold
-                                ? FontWeight.bold
-                                : FontWeight.normal,
                           ),
                         ),
                       ),

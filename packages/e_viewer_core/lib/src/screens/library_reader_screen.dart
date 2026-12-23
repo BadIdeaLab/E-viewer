@@ -48,6 +48,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   ReaderPreferences _preferences = ReaderPreferences();
   bool _fixedLayout = false;
   bool _editing = false;
+  Color? _previewPaper;
+  int _request = 0;
+  Completer<bool>? _finishing;
 
   @override
   void initState() {
@@ -209,9 +212,18 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
           _chapter = decoded['chapter'] as String?;
         });
         _progressWriter.update(_cfi, _fraction);
+      case 'previewFinished':
+        final pending = _finishing;
+        if (decoded['request'] == _request &&
+            pending != null &&
+            !pending.isCompleted) {
+          pending.complete(decoded['ok'] == true);
+        }
       case 'tap':
+        if (_editing) return;
         setState(() => _showChrome = !_showChrome);
       case 'image':
+        if (_editing) return;
         setState(() => _showChrome = false);
       case 'error':
         _fail('${decoded['message']}');
@@ -228,18 +240,23 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
 
   @override
   Widget build(BuildContext context) {
-    final theme = _preferences.style;
+    final theme = _preferences.colors;
     return PopScope(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) unawaited(_leave());
       },
       child: Scaffold(
-        backgroundColor: theme.background,
+        backgroundColor: _previewPaper ?? theme.background,
         body: SafeArea(
           child: Stack(
             children: <Widget>[
-              Positioned.fill(child: WebViewWidget(controller: _controller)),
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: _editing,
+                  child: WebViewWidget(controller: _controller),
+                ),
+              ),
               if (!_opened && _error == null)
                 const Positioned.fill(
                   child: Center(child: CircularProgressIndicator()),
@@ -285,7 +302,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
                     ),
                   ),
                 ),
-              if (_showChrome) ...<Widget>[
+              if (_showChrome && !_editing) ...<Widget>[
                 Positioned(top: 0, left: 0, right: 0, child: _buildTopBar()),
                 Positioned(
                   bottom: 0,
@@ -384,43 +401,68 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
     );
   }
 
+  // runJavaScript only dispatches the call. Keep relocation muted until the
+  // serialized WebView renderer has applied the final draft or rolled it back.
+  Future<bool> _finishPreview() async {
+    final pending = _finishing = Completer<bool>();
+    final request = ++_request;
+    final settings = jsonEncode(_preferences.webSettings);
+    try {
+      await _controller.runJavaScript(
+        'void window.reader.finishPreview($settings, $request)',
+      );
+      return await pending.future.timeout(const Duration(seconds: 45));
+    } catch (_) {
+      return false;
+    } finally {
+      _finishing = null;
+    }
+  }
+
   Future<void> _openLayoutSheet() async {
     if (_editing || _leaving) return;
-    _editing = true;
+    setState(() => _editing = true);
     var previewed = false;
     try {
-      final result = await showModalBottomSheet<ReaderPreferences>(
+      final result = await showReaderSettings(
         context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        // The sheet owns its drag handle so an in-flight save can't be dismissed.
-        enableDrag: false,
-        barrierColor: Colors.black12,
-        builder: (_) => ReaderSettingsSheet(
-          current: _preferences,
-          fixedLayout: _fixedLayout,
-          onPreview: (draft) {
-            if (!mounted || !_editing) return;
-            previewed = true;
-            unawaited(
-              _runJavaScript(
-                'void window.reader.preview(${jsonEncode(draft.webSettings)})',
-              ),
-            );
-          },
-          onSave: (draft) =>
-              widget.repository.savePreference('reader', draft.encode()),
-        ),
+        current: _preferences,
+        fixedLayout: _fixedLayout,
+        onPreview: (draft) {
+          if (!mounted || !_editing) return;
+          previewed = true;
+          final paper = draft.colors.background;
+          if (_previewPaper != paper) setState(() => _previewPaper = paper);
+          unawaited(
+            _runJavaScript(
+              'void window.reader.preview(${jsonEncode(draft.webSettings)})',
+            ),
+          );
+        },
+        onSave: (draft) =>
+            widget.repository.savePreference('reader', draft.encode()),
       );
       if (!mounted) return;
-      if (result != null) setState(() => _preferences = result);
+      if (result != null) _preferences = result;
       if (previewed || result != null) {
-        await _runJavaScript(
-          'void window.reader.finishPreview(${jsonEncode(_preferences.webSettings)})',
-        );
+        setState(() => _previewPaper = null);
+        final ok = await _finishPreview();
+        if (!ok && mounted) {
+          _fail(
+            result == null
+                ? t(
+                    'Could not restore the page. Reopen the book.',
+                    '無法恢復原本的畫面，請重新開書。',
+                  )
+                : t(
+                    'Settings saved. Reopen the book to apply them.',
+                    '設定已儲存，但畫面未能更新，請重新開書。',
+                  ),
+          );
+        }
       }
     } finally {
-      _editing = false;
+      if (mounted) setState(() => _editing = false);
     }
   }
 }

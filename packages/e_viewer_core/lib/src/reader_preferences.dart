@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show mapEquals;
+
 enum ReaderTheme {
   light(0xff1c1c1e, 0xffffffff),
   sepia(0xff3b2f20, 0xfff4ecd8),
@@ -12,8 +14,8 @@ enum ReaderTheme {
 
   const ReaderTheme(this.ink, this.paper);
   final int ink, paper;
-  ReaderStyle get defaults =>
-      ReaderStyle(foreground: Color(ink), background: Color(paper));
+  ReaderColors get defaults =>
+      ReaderColors(foreground: Color(ink), background: Color(paper));
 }
 
 enum ReaderFont { original, system, serif, sans, mono }
@@ -48,23 +50,18 @@ Color _rgb(Object? value, Color fallback) =>
     ? Color(0xff000000 | int.parse(value.substring(1), radix: 16))
     : fallback;
 
-class ReaderStyle {
-  ReaderStyle({
-    required this.foreground,
-    required this.background,
-    this.font = ReaderFont.original,
-    this.bold = false,
-    this.alignment = ReaderAlignment.original,
-    Map<Measure, double> values = const {},
-  }) : _values = Map.unmodifiable(values);
+class ReaderColors {
+  const ReaderColors({required this.foreground, required this.background});
 
   final Color foreground, background;
-  final ReaderFont font;
-  final bool bold;
-  final ReaderAlignment alignment;
-  final Map<Measure, double> _values;
 
-  double? operator [](Measure key) => _values[key] ?? key.initial;
+  factory ReaderColors.custom(Map<String, dynamic> data) {
+    final base = ReaderTheme.custom.defaults;
+    return ReaderColors(
+      foreground: _rgb(data['foreground'], base.foreground),
+      background: _rgb(data['background'], base.background),
+    );
+  }
 
   double get contrast {
     final a = foreground.computeLuminance() + 0.05;
@@ -72,7 +69,28 @@ class ReaderStyle {
     return a > b ? a / b : b / a;
   }
 
-  ReaderStyle measure(Measure key, double? value) {
+  Map<String, String> toJson() => {
+    'foreground': readerHex(foreground),
+    'background': readerHex(background),
+  };
+}
+
+class ReaderTypography {
+  ReaderTypography({
+    this.font = ReaderFont.original,
+    this.bold = false,
+    this.alignment = ReaderAlignment.original,
+    Map<Measure, double> values = const {},
+  }) : _values = Map.unmodifiable(values);
+
+  final ReaderFont font;
+  final bool bold;
+  final ReaderAlignment alignment;
+  final Map<Measure, double> _values;
+
+  double? operator [](Measure key) => _values[key] ?? key.initial;
+
+  ReaderTypography measure(Measure key, double? value) {
     final values = {..._values};
     if (key.read(value) case final double valid) {
       values[key] = valid;
@@ -82,32 +100,20 @@ class ReaderStyle {
     return copyWith(values: values);
   }
 
-  ReaderStyle copyWith({
-    Color? foreground,
-    Color? background,
+  ReaderTypography copyWith({
     ReaderFont? font,
     bool? bold,
     ReaderAlignment? alignment,
     Map<Measure, double>? values,
-  }) => ReaderStyle(
-    foreground: foreground ?? this.foreground,
-    background: background ?? this.background,
+  }) => ReaderTypography(
     font: font ?? this.font,
     bold: bold ?? this.bold,
     alignment: alignment ?? this.alignment,
     values: values ?? _values,
   );
 
-  factory ReaderStyle.fromJson(ReaderTheme theme, Map<String, dynamic> json) {
-    final base = theme.defaults;
-    final custom = theme == ReaderTheme.custom;
-    return ReaderStyle(
-      foreground: custom
-          ? _rgb(json['foreground'], base.foreground)
-          : base.foreground,
-      background: custom
-          ? _rgb(json['background'], base.background)
-          : base.background,
+  factory ReaderTypography.fromJson(Map<String, dynamic> json) {
+    return ReaderTypography(
       font:
           ReaderFont.values.asNameMap()[json['fontFamily']] ??
           ReaderFont.original,
@@ -124,48 +130,57 @@ class ReaderStyle {
     );
   }
 
-  Map<String, Object?> toJson({bool colors = true}) => {
+  Map<String, Object?> toJson() => {
     for (final key in Measure.values) key.name: this[key],
     'fontFamily': font.name,
     'bold': bold,
     'justify': alignment == ReaderAlignment.original
         ? null
         : alignment == ReaderAlignment.justified,
-    if (colors) 'foreground': readerHex(foreground),
-    if (colors) 'background': readerHex(background),
   };
 }
 
-/// Only an explicit save serializes this draft. Styles are immutable so the
-/// reader and an open sheet can safely share unchanged presets.
+/// A single layout is shared across all palettes. The only mutable palette is
+/// Custom; old per-card settings stay on disk until a changed draft is saved.
 class ReaderPreferences {
   ReaderPreferences({
     this.activeTheme = ReaderTheme.light,
     this.scrolled = false,
     this.animated = true,
-    Map<ReaderTheme, ReaderStyle> styles = const {},
-  }) : _styles = {...styles};
+    this.needsMerge = false,
+    ReaderTypography? typography,
+    ReaderColors? customColors,
+  }) : typography = typography ?? ReaderTypography(),
+       _customColors = customColors ?? ReaderTheme.custom.defaults;
 
   ReaderTheme activeTheme;
   bool scrolled, animated;
-  final Map<ReaderTheme, ReaderStyle> _styles;
+  final bool needsMerge;
+  ReaderTypography typography;
+  ReaderColors _customColors;
 
+  // Only the original, not a preview or a successfully saved draft, can
+  // require confirmation before replacing a legacy multi-layout preference.
   ReaderPreferences draft() => ReaderPreferences(
     activeTheme: activeTheme,
     scrolled: scrolled,
     animated: animated,
-    styles: _styles,
+    typography: typography,
+    customColors: _customColors,
   );
 
-  ReaderStyle styleFor(ReaderTheme theme) => _styles[theme] ?? theme.defaults;
-  ReaderStyle get style => styleFor(activeTheme);
-  set style(ReaderStyle value) => _styles[activeTheme] = value;
-  void reset() => _styles.remove(activeTheme);
+  ReaderColors colorsFor(ReaderTheme theme) =>
+      theme == ReaderTheme.custom ? _customColors : theme.defaults;
+  ReaderColors get colors => colorsFor(activeTheme);
+  void resetTypography() => typography = ReaderTypography();
+  void resetCustomColors() => _customColors = ReaderTheme.custom.defaults;
 
   void customize({Color? foreground, Color? background}) {
-    final source = style;
+    _customColors = ReaderColors(
+      foreground: foreground ?? colors.foreground,
+      background: background ?? colors.background,
+    );
     activeTheme = ReaderTheme.custom;
-    style = source.copyWith(foreground: foreground, background: background);
   }
 
   factory ReaderPreferences.decode(String? saved) {
@@ -177,46 +192,63 @@ class ReaderPreferences {
       return ReaderPreferences();
     }
     if (data is! Map<String, dynamic>) return ReaderPreferences();
-    final prefs = ReaderPreferences(
+    Map<String, dynamic> object(Object? raw) =>
+        raw is Map<String, dynamic> ? raw : const {};
+
+    final shared =
+        data.containsKey('typography') || data.containsKey('customColors');
+    final legacy =
+        !shared &&
+        !data.containsKey('activeTheme') &&
+        !data.containsKey('themes');
+    final active = legacy
+        ? switch (data['theme']) {
+            1 => ReaderTheme.sepia,
+            2 => ReaderTheme.dark,
+            _ => ReaderTheme.light,
+          }
+        : ReaderTheme.values.asNameMap()[data['activeTheme']] ??
+              ReaderTheme.light;
+    final cards = object(data['themes']);
+    final source = shared
+        ? data['typography']
+        : legacy
+        ? data
+        : cards[active.name];
+    final layout = ReaderTypography.fromJson(object(source));
+    final values = layout.toJson();
+    final differs =
+        !shared &&
+        ReaderTheme.values.any((theme) {
+          final card = cards[theme.name];
+          return theme != active &&
+              card is Map<String, dynamic> &&
+              !mapEquals(ReaderTypography.fromJson(card).toJson(), values);
+        });
+    return ReaderPreferences(
+      activeTheme: active,
+      typography: layout,
+      customColors: ReaderColors.custom(
+        object(shared ? data['customColors'] : cards['custom']),
+      ),
+      needsMerge: differs,
       scrolled: data['scrolled'] == true,
       animated: data['animated'] != false,
     );
-    if (data.containsKey('activeTheme') || data.containsKey('themes')) {
-      prefs.activeTheme =
-          ReaderTheme.values.asNameMap()[data['activeTheme']] ??
-          ReaderTheme.light;
-      final themes = data['themes'];
-      if (themes is Map) {
-        for (final theme in ReaderTheme.values) {
-          if (themes[theme.name] case final Map<String, dynamic> json) {
-            prefs._styles[theme] = ReaderStyle.fromJson(theme, json);
-          }
-        }
-      }
-    } else {
-      prefs.activeTheme = switch (data['theme']) {
-        1 => ReaderTheme.sepia,
-        2 => ReaderTheme.dark,
-        _ => ReaderTheme.light,
-      };
-      prefs.style = ReaderStyle.fromJson(prefs.activeTheme, data);
-    }
-    return prefs;
   }
 
   String encode() => jsonEncode({
     'activeTheme': activeTheme.name,
     'scrolled': scrolled,
     'animated': animated,
-    'themes': {
-      for (final e in _styles.entries)
-        e.key.name: e.value.toJson(colors: e.key == ReaderTheme.custom),
-    },
+    'typography': typography.toJson(),
+    'customColors': _customColors.toJson(),
   });
 
   Map<String, Object?> get webSettings => {
     'flow': scrolled ? 'scrolled' : 'paginated',
     'animated': animated,
-    ...style.toJson(),
+    ...typography.toJson(),
+    ...colors.toJson(),
   };
 }

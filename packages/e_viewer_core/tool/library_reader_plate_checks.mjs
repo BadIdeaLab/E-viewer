@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // Executed only on a fresh browser test page; no personal EPUB or disk fixture.
-async function openPlates() {
+async function openPlates(textOnly = false) {
     const { zipSync, strToU8 } = await import(new URL('./vendor/fflate.js', location.href))
     const files = { mimetype: strToU8('application/epub+zip') }
     const add = (path, text) => { files[path] = strToU8(text) }
@@ -14,16 +14,21 @@ async function openPlates() {
         return `<img style="display:block" src="p${i}.svg"/>`
     })
     const text = '<p>Test paragraph</p>'.repeat(50)
-    const sections = [pictures.join(''), text, ...pictures, text]
+    const sections = textOnly ? Array(8).fill(text) : [pictures.join(''), text, ...pictures, text]
+    add('nav.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+        <head><title>Contents</title></head><body><nav epub:type="toc"><ol>
+        ${sections.map((_, i) => `<li><a href="s${i}.xhtml">Chapter ${i + 1}</a></li>`).join('')}
+        </ol></nav></body></html>`)
     sections.forEach((body, i) => add(`s${i}.xhtml`,
         `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title></head><body>${body}</body></html>`))
     add('book.opf', `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="id">test</dc:identifier><dc:title>Test</dc:title><dc:language>en</dc:language>
         </metadata><manifest>
+            <item id="toc" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
             ${pictures.map((_, i) => `<item id="p${i}" href="p${i}.svg" media-type="image/svg+xml"/>`).join('')}
             ${sections.map((_, i) => `<item id="s${i}" href="s${i}.xhtml" media-type="application/xhtml+xml"/>`).join('')}
-        </manifest><spine>${sections.map((_, i) => `<itemref idref="s${i}"/>`).join('')}</spine></package>`)
+        </manifest><spine>${sections.map((_, i) => `<itemref idref="s${i}"${textOnly && i === 6 ? ' linear="no"' : ''}/>`).join('')}</spine></package>`)
     await window.reader.apply({ flow: 'scrolled', marginBlock: 56, marginInline: 4 })
     await window.reader.open(new File([zipSync(files)], 'plates.epub'), null)
 }
@@ -161,6 +166,10 @@ async function traverse() {
     await next()
     const imageOffset = () => top(gallery) + rect().top + rect().height * 0.3
     const startOffset = imageOffset()
+    await window.reader.preview({ foreground: '#eeeeee', background: '#111111' })
+    results.imagePaint = Math.abs(imageOffset() - startOffset)
+    await window.reader.finishPreview({ foreground: '#1c1c1e', background: '#ffffff' })
+    results.imageUndo = Math.abs(imageOffset() - startOffset)
     await window.reader.preview({ marginInline: 18, marginBlock: 32, paragraphSpacing: 1.8 })
     results.imagePreview = Math.abs(imageOffset() - startOffset)
     await window.reader.finishPreview({ marginInline: 4, marginBlock: 56, paragraphSpacing: null })
@@ -173,6 +182,71 @@ async function traverse() {
     results.opened = window.__readerMessages.filter(m => m.type === 'opened').length
     observer.disconnect()
     return results
+}
+
+// Chromium clamps scrollTop. Model WebKit's transient top overshoot only
+// while a new section mounts; measure movement from the actual chapter DOM.
+async function checkReverseBoundary() {
+    const root = document.querySelector('#reader-scroll')
+    const toc = window.__readerMessages.find(m => m.type === 'opened').toc
+    const jump = index => window.reader.goTo(toc[index].href)
+    const frame = i => root.querySelector(`iframe[data-section="${i}"]`)
+    const live = () => [...root.querySelectorAll('iframe')]
+        .filter(f => f.style.visibility === 'visible').map(f => +f.dataset.section)
+    const next = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const sections = document.querySelector('foliate-view').book.sections
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    const first = live()
+    const order = []
+    const loads = sections.map(s => s.load)
+    for (const [index, section] of sections.entries()) {
+        section.load = function () {
+            order.push(index)
+            return loads[index].call(this)
+        }
+    }
+    try {
+        await jump(3)
+    } finally {
+        for (const [index, section] of sections.entries()) section.load = loads[index]
+    }
+    const middle = live()
+    await jump(7)
+    const last = live()
+    const offsets = []
+    for (const y of [0, -1, -40, 100]) {
+        await jump(0)
+        await jump(3)
+        await next()
+        const previous = frame(2)
+        const line = previous.contentDocument.querySelectorAll('p')[4]
+        const screenY = () => previous.getBoundingClientRect().top + line.getBoundingClientRect().top
+        root.scrollTo(0, Math.max(y, 0))
+        const before = screenY()
+        const writes = []
+        Object.defineProperty(root, 'scrollTop', {
+            configurable: true,
+            get() { return descriptor.get.call(this) || y },
+            set(value) {
+                writes.push(value)
+                descriptor.set.call(this, value)
+            },
+        })
+        try {
+            const start = performance.now()
+            while (frame(1)?.style.visibility !== 'visible') {
+                if (performance.now() - start > 2400) throw Error('Missing earlier chapter')
+                await next()
+            }
+        } finally {
+            delete root.scrollTop
+        }
+        await next()
+        await next()
+        offsets.push({ y, drift: screenY() - before, writes, height: frame(1).offsetHeight,
+            sameChapter: previous === frame(2), active: live() })
+    }
+    return { first, order, middle, last, offsets }
 }
 
 export async function checkScrollPlates(devtools, waitFor) {
@@ -196,9 +270,29 @@ export async function checkScrollPlates(devtools, waitFor) {
     assert.ok(result.retryDrift <= 2 && result.reflow <= 2)
     assert.equal(result.sameChapter.length, 48)
     assert.ok(result.sameChapter.every(y => Math.abs(y - 56) <= 2))
+    assert.equal(result.imagePaint, 0)
+    assert.equal(result.imageUndo, 0)
     assert.ok(result.imagePreview <= 2, 'relative image preview drift: ' + result.imagePreview)
     assert.ok(result.imageCancel <= 2, 'relative image cancel drift: ' + result.imageCancel)
     assert.equal(result.opened, 1)
     assert.deepEqual(result.starts[0], [1, 2, 3], 'begin preparing before the introduction leaves')
+    assert.deepEqual(await devtools.evaluate("window.__readerMessages.filter(m => m.type === 'error')"), [])
+
+    await devtools.evaluate('window.__readerMessages = []')
+    await devtools.send('Page.reload', { ignoreCache: true })
+    await waitFor('text reader', () => devtools.evaluate(
+        "window.__readerMessages?.some(m => m.type === 'ready')"))
+    await devtools.evaluate(`(${openPlates.toString()})(true)`)
+    const reverse = await run(checkReverseBoundary)
+    assert.deepEqual(reverse.first, [0, 1])
+    assert.deepEqual(reverse.order, [3, 4, 2], 'load the target, next and previous via the TOC')
+    assert.deepEqual(reverse.middle, [2, 3, 4])
+    assert.deepEqual(reverse.last, [5, 7], 'skip a non-linear neighbour and never wrap')
+    for (const result of reverse.offsets) {
+        assert.ok(result.sameChapter && result.height > 0)
+        assert.deepEqual(result.active, [1, 2, 3])
+        assert.ok(Math.abs(result.drift) <= 1, 'visible text drift: ' + JSON.stringify(result))
+        assert.deepEqual(result.writes, [Math.max(0, result.y) + result.height])
+    }
     assert.deepEqual(await devtools.evaluate("window.__readerMessages.filter(m => m.type === 'error')"), [])
 }

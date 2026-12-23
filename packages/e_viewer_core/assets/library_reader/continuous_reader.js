@@ -62,9 +62,14 @@ export class ContinuousReader {
         return slot && this.#chapters.get(+slot.dataset.slot)
     }
 
+    // WebKit can report a negative scrollTop during top-edge bounce. A new
+    // slot above the first visible chapter still ends at logical Y = 0.
+    // Normalize reads only; never write back just to stop overscroll.
+    get #readingY() { return Math.max(0, this.root.scrollTop) }
+
     #wanted() {
         if (!this.#slots.length) return []
-        const y = Math.max(0, this.root.scrollTop)
+        const y = this.#readingY
         const first = slotAt(this.#slots, y)
         const last = slotAt(this.#slots, y + this.height - 0.01)
         const visible = this.#slots.slice(first, last + 1)
@@ -77,7 +82,7 @@ export class ContinuousReader {
         this.#frame = requestAnimationFrame(() => {
             this.#frame = null
             if (this.#navigating || this.#disposed) return
-            const y = this.root.scrollTop
+            const y = this.#readingY
             this.#direction = Math.sign(y - this.#lastY) || this.#direction
             this.#lastY = y
             this.report()
@@ -86,7 +91,7 @@ export class ContinuousReader {
     }
 
     #snapshot() {
-        const y = this.root.scrollTop
+        const y = this.#readingY
         let chapter = this.#at(y + this.settings.marginBlock)
         if (!chapter) return
         const at = y + this.settings.marginBlock
@@ -111,7 +116,7 @@ export class ContinuousReader {
         const { index, height } = chapter
         const last = this.#ordered().at(-1)
         const atEnd = adjacent(this.sections, last.index, 1) < 0 &&
-            this.root.scrollTop + this.height >= last.bottom - 1
+            this.#readingY + this.height >= last.bottom - 1
         const fraction = atEnd ? 1 : this.progress.getProgress(index, Math.max(0, local / height)).fraction
         const cfi = this.view.getCFI(index, range)
         this.handlers.relocate({ cfi, fraction, tocItem: this.view.getProgressOf(index, range).tocItem })
@@ -119,8 +124,8 @@ export class ContinuousReader {
     }
 
     #setY(y) {
-        if (Math.abs(this.root.scrollTop - y) > 0.5) this.root.scrollTop = y
-        this.#lastY = this.root.scrollTop
+        if (Math.abs(this.#readingY - y) > 0.5) this.root.scrollTop = y
+        this.#lastY = this.#readingY
     }
 
     // Save a section-relative anchor, not a DOM reference. A mode switch can
@@ -151,6 +156,12 @@ export class ContinuousReader {
         this.report()
     }
 
+    // Paint live documents only. Future mounts use the same palette in attach().
+    paint(settings, paintDocument) {
+        this.settings = settings
+        for (const chapter of this.#chapters.values()) paintDocument(chapter.doc)
+    }
+
     apply(settings) {
         const old = this.#position
         this.settings = settings
@@ -172,7 +183,7 @@ export class ContinuousReader {
 
     #measure(chapter) {
         if (chapter.closed || this.#disposed) return
-        const y = this.root.scrollTop
+        const y = this.#readingY
         const before = chapter.bottom <= y
         const height = chapter.height
         chapter.measure(this.minHeight)
@@ -256,7 +267,7 @@ export class ContinuousReader {
                 if (!this.view.book.isExternal(href)) this.handlers.link(href)
             })
             chapter.style(this.handlers.css(this.settings), this.settings, this.height)
-            const y = this.root.scrollTop
+            const y = this.#readingY
             const reserved = chapter.height
             const above = chapter.bottom <= y && slot !== this.#slots.at(-1)
             chapter.measure(this.minHeight)
@@ -301,8 +312,9 @@ export class ContinuousReader {
                         // fourth resource but don't create a fourth iframe.
                         const live = current.slice(0, 3)
                         if (!live.includes(index)) return
+                        const y = this.#readingY
                         const victim = this.#ordered().find(c => !live.includes(c.index) &&
-                            (c.bottom <= this.root.scrollTop || c.top >= this.root.scrollTop + this.height))
+                            (c.bottom <= y || c.top >= y + this.height))
                         if (!victim) return
                         this.#evict(victim)
                     }

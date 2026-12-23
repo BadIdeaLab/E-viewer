@@ -29,88 +29,6 @@ String fontLabel(BuildContext context, ReaderFont font) {
   };
 }
 
-class ReadingSample extends StatelessWidget {
-  const ReadingSample(this.style, {super.key});
-  final ReaderStyle style;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = 16 * style[Measure.fontSize]! / 100;
-    final indent = style[Measure.textIndent] ?? 0;
-    final spacing = style[Measure.letterSpacing] ?? 0;
-    final textStyle = TextStyle(
-      fontFamily: switch (style.font) {
-        ReaderFont.original || ReaderFont.system => null,
-        ReaderFont.serif => 'serif',
-        ReaderFont.sans => 'sans-serif',
-        ReaderFont.mono => 'monospace',
-      },
-      fontWeight: style.bold ? FontWeight.bold : FontWeight.normal,
-      fontSize: size,
-      height: style[Measure.lineHeight],
-      letterSpacing: size * spacing,
-      color: style.foreground,
-    );
-    Widget paragraph(String text) => Text.rich(
-      TextSpan(
-        children: [
-          if (indent > 0)
-            WidgetSpan(
-              child: SizedBox(
-                width: MediaQuery.textScalerOf(context).scale(size) * indent,
-              ),
-            ),
-          TextSpan(text: text),
-        ],
-      ),
-      style: textStyle,
-      textAlign: style.alignment == ReaderAlignment.justified
-          ? TextAlign.justify
-          : TextAlign.start,
-    );
-    final side = style[Measure.marginInline]! / 100;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: ColoredBox(
-        color: style.background,
-        child: FractionallySizedBox(
-          widthFactor: 1 - side * 2,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 8,
-              vertical: 8 + style[Measure.marginBlock]! / 4,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                paragraph(
-                  libraryText(
-                    context,
-                    'The first ferry crossed the quiet bay.\nMorning light filled the sails.',
-                    '清晨，第一班渡輪駛過寧靜的港灣。\n海面映著微光，風帆輕輕搖動。',
-                  ),
-                ),
-                SizedBox(
-                  height:
-                      MediaQuery.textScalerOf(context).scale(size) *
-                      (style[Measure.paragraphSpacing] ?? 1),
-                ),
-                paragraph(
-                  libraryText(
-                    context,
-                    'On the pier, a sign read 港口 — Harbour.',
-                    '岸邊的木牌上寫著 Harbour，指向遠方的燈塔。',
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class ReaderStyleControls extends StatelessWidget {
   const ReaderStyleControls({
     super.key,
@@ -124,15 +42,15 @@ class ReaderStyleControls extends StatelessWidget {
   final ReaderPreferences draft;
   final VoidCallback changed, endDrag;
 
-  void edit(ReaderStyle style) {
-    draft.style = style;
+  void edit(ReaderTypography style) {
+    draft.typography = style;
     changed();
   }
 
   @override
   Widget build(BuildContext context) {
     String t(String en, String zh) => libraryText(context, en, zh);
-    final style = draft.style;
+    final style = draft.typography;
     Widget slider(Measure key, String label, String unit) {
       final value = style[key];
       final digits = key.step == 0.01
@@ -238,21 +156,21 @@ class ReaderStyleControls extends StatelessWidget {
           if (draft.activeTheme != ReaderTheme.custom)
             Text(
               t(
-                'Changing a color copies this theme to Custom, replacing its previous settings.',
-                '調整顏色會將目前主題複製到「自訂」，取代先前的自訂設定。',
+                'Changing a color replaces the Custom palette with these two colors.',
+                '調整任一顏色，會以目前的文字與背景色取代「自訂」配色。',
               ),
             ),
-          if (style.contrast < 4.5)
+          if (draft.colors.contrast < 4.5)
             Text(
               t(
-                'Low contrast. Try lighter text or a darker background, or reset the theme.',
-                '對比偏低，請拉開文字與背景的明暗差異，或重置主題。',
+                'Low contrast. Try lighter text or a darker background, or reset the colors.',
+                '對比偏低，請拉開文字與背景的明暗差異，或重置配色。',
               ),
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           _ColorEditor(
             title: t('Text color', '文字顏色'),
-            value: style.foreground,
+            value: draft.colors.foreground,
             onChanged: (v) {
               draft.customize(foreground: v);
               changed();
@@ -261,7 +179,7 @@ class ReaderStyleControls extends StatelessWidget {
           ),
           _ColorEditor(
             title: t('Paper color', '背景顏色'),
-            value: style.background,
+            value: draft.colors.background,
             onChanged: (v) {
               draft.customize(background: v);
               changed();
