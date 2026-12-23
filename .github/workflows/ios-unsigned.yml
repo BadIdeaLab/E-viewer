@@ -2,7 +2,18 @@ name: Build unsigned iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      mac_host:
+        description: 'Mac build host (iPhone output stays arm64)'
+        type: choice
+        required: true
+        default: intel
+        options: [intel, apple-silicon]
   workflow_call:
+    inputs:
+      mac_host:
+        type: string
+        default: intel
     outputs:
       artifact:
         value: ${{ jobs.ios.outputs.artifact }}
@@ -18,7 +29,7 @@ jobs:
       github.triggering_actor == 'BadIdeaLab'
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac_host == 'apple-silicon' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -38,17 +49,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install verified Flutter 3.41.5 for Apple silicon
+      - name: Install verified Flutter 3.41.5
+        env:
+          MAC_HOST: ${{ inputs.mac_host }}
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          [[ "$(uname -m)" == arm64 ]]
+          case "$MAC_HOST:$(uname -m)" in
+            intel:x86_64)
+              archive=flutter_macos_3.41.5-stable.zip
+              sha=c2f9d18e633704d58ac45f87961ead20437570476d052a7e22bcb9d985ddcecc
+              ;;
+            apple-silicon:arm64)
+              archive=flutter_macos_arm64_3.41.5-stable.zip
+              sha=90d8e7d7e6c2c27ce8634a6c99eb8a218ea63ba29781b61eb9db72c62d027546
+              ;;
+            *) echo "::error::Unsupported Mac host or runner architecture"; exit 1 ;;
+          esac
           xcodebuild -version
           pod --version
           curl --fail --location --retry 3 --silent --show-error \
-            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.41.5-stable.zip \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$archive" \
             -o flutter.zip
-          echo "90d8e7d7e6c2c27ce8634a6c99eb8a218ea63ba29781b61eb9db72c62d027546  flutter.zip" | shasum -a 256 -c -
+          echo "$sha  flutter.zip" | shasum -a 256 -c -
           unzip -q flutter.zip
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 

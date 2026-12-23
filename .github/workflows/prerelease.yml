@@ -4,6 +4,12 @@ run-name: Pre-release ${{ inputs.tag }}
 on:
   workflow_dispatch:
     inputs:
+      mac_host:
+        description: 'Mac build host (iPhone output stays arm64)'
+        type: choice
+        required: true
+        default: intel
+        options: [intel, apple-silicon]
       tag:
         description: 'Pre-release tag matching pubspec.yaml (example: v0.1.0-alpha.3 for 0.1.0+3)'
         required: true
@@ -38,6 +44,8 @@ jobs:
   ios:
     needs: check
     uses: ./.github/workflows/ios-unsigned.yml
+    with:
+      mac_host: ${{ inputs.mac_host }}
 
   android:
     needs: check

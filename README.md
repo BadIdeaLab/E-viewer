@@ -63,7 +63,10 @@ One-time setup as BadIdeaLab:
    no release token. Both unsigned builds and their checksums must pass
    verification before the draft becomes public. No signing keys are needed.
 
-If runner capacity is unavailable, rerun the workflow on the same revision.
+Both workflows default to Intel (`macos-15-intel`). If capacity is unavailable,
+start a **new** run and choose `apple-silicon` (`macos-15`) as the Mac build
+host. Re-running an old job retains its original inputs and revision.
+Both hosts build for arm64 iPhones.
 If main moved, review and dispatch the new revision. An existing tag or
 draft blocks publication: inspect it before retrying. No automated cleanup
 or overwrite is performed. Confirm the published tag and all four assets
