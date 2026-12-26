@@ -320,7 +320,9 @@ window.reader = {
     },
     next: () => switching.then(() => scroll ? scroll.move(1) : view.next()),
     prev: () => switching.then(() => scroll ? scroll.move(-1) : view.prev()),
-    goTo: target => switching.then(() => scroll ? scroll.goTo(target) : view.goTo(target)),
+    goTo: target => switching.then(() => scroll
+        ? scroll.goTo(target, { fromToc: typeof target === 'string' })
+        : view.goTo(target)),
     goToFraction: fraction => switching.then(() => scroll ? scroll.goTo({ fraction }) : view.goToFraction(fraction)),
 }
 

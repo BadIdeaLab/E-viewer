@@ -249,6 +249,90 @@ async function checkReverseBoundary() {
     return { first, order, middle, last, offsets }
 }
 
+// Navigate through the public TOC bridge, then expose the preceding section's tail.
+// The next document to mount is two sections before the destination.
+async function checkTocReturn() {
+    const root = document.querySelector('#reader-scroll')
+    const toc = window.__readerMessages.find(m => m.type === 'opened').toc
+    const jump = i => window.reader.goTo(toc[i].href)
+    const frame = i => root.querySelector(`iframe[data-section="${i}"]`)
+    const slot = i => root.querySelector(`[data-slot="${i}"]`)
+    const next = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const until = async predicate => {
+        const start = performance.now()
+        while (!predicate()) {
+            if (performance.now() - start > 2400) throw Error('TOC neighbour did not mount')
+            await next()
+        }
+    }
+    const mounted = i => frame(i)?.style.visibility === 'visible'
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    const cases = []
+    const crossForward = async () => {
+        root.scrollTo(0, frame(3).offsetTop + 120)
+        await until(() => mounted(4))
+    }
+    for (const mode of ['jump', 'reselect', 'remeasure']) {
+        await jump(2)
+        const extra = mode === 'remeasure' ? 80 : 0
+        const height = frame(1).offsetHeight + extra
+        if (extra) {
+            // Reopening the document drops this temporary change.
+            frame(1).contentDocument.body.style.paddingBottom = extra + 'px'
+            await until(() => frame(1).offsetHeight === height)
+        }
+        if (mode === 'reselect') {
+            // Natural crossing unloads section 1, but leaves its measured slot.
+            await crossForward()
+            await window.reader.apply({ background: '#121212', foreground: '#eeeeee' })
+        }
+        await jump(3)
+        const target = frame(3)
+        const reserved = slot(1)?.offsetHeight ?? 0
+        const extraFrame = Boolean(frame(1))
+        const writes = []
+        Object.defineProperty(root, 'scrollTop', {
+            configurable: true,
+            get: descriptor.get,
+            set(value) {
+                writes.push(value - descriptor.get.call(this))
+                descriptor.set.call(this, value)
+            },
+        })
+        try {
+            root.scrollTo(0, target.offsetTop - 120)
+            await until(() => mounted(1))
+            await next()
+            await next()
+            cases.push({ mode, height, extra, reserved, extraFrame, writes,
+                top: target.getBoundingClientRect().top,
+                count: root.querySelectorAll('iframe').length })
+        } finally {
+            delete root.scrollTop
+        }
+        // Continue across the next boundary. There is no reserve for section 0.
+        const previous = frame(2)
+        root.scrollTo(0, previous.offsetTop - 120)
+        await until(() => mounted(0))
+        await next()
+        cases.at(-1).secondTop = previous.getBoundingClientRect().top
+    }
+    // Reflow invalidates both previously detached and already reserved slots.
+    await jump(2)
+    await crossForward()
+    await window.reader.apply({ fontSize: 125 })
+    await jump(3)
+    const stale = slot(1)?.offsetHeight ?? 0
+    await jump(2)
+    await jump(3)
+    const beforeResize = slot(1)?.offsetHeight ?? 0
+    root.style.bottom = '80px'
+    await next()
+    await next()
+    const afterResize = slot(1)?.offsetHeight ?? 0
+    return { cases, stale, beforeResize, afterResize }
+}
+
 export async function checkScrollPlates(devtools, waitFor) {
     await devtools.send('Emulation.setDeviceMetricsOverride', {
         width: 402, height: 780, deviceScaleFactor: 1, mobile: true,
@@ -293,6 +377,17 @@ export async function checkScrollPlates(devtools, waitFor) {
         assert.deepEqual(result.active, [1, 2, 3])
         assert.ok(Math.abs(result.drift) <= 1, 'visible text drift: ' + JSON.stringify(result))
         assert.deepEqual(result.writes, [Math.max(0, result.y) + result.height])
+    }
+    const toc = await run(checkTocReturn)
+    assert.equal(toc.stale, 0, 'a TOC jump must not revive a pre-reflow height')
+    assert.ok(toc.beforeResize > 0 && toc.afterResize === 0, 'invalidate the reserve on resize')
+    for (const result of toc.cases) {
+        assert.deepEqual(result.writes, result.extra ? [-result.extra] : [],
+            'TOC return should only compensate the measured difference: ' + JSON.stringify(result))
+        assert.ok(result.height > 0 && result.reserved === result.height)
+        assert.ok(!result.extraFrame && result.count === 3)
+        assert.ok(Math.abs(result.top - 120) <= 1)
+        assert.ok(Math.abs(result.secondTop - 120) <= 1, 'second reverse crossing lost its anchor')
     }
     assert.deepEqual(await devtools.evaluate("window.__readerMessages.filter(m => m.type === 'error')"), [])
 }

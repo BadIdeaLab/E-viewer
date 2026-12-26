@@ -8,6 +8,8 @@ export class ContinuousReader {
     root = document.createElement('div')
     #chapters = new Map()
     #slots = []
+    #measuredSpacers = new WeakSet()
+    #tocSpacer
     #prepared
     #preloading = false
     #queue = Promise.resolve()
@@ -167,6 +169,13 @@ export class ContinuousReader {
         this.settings = settings
         this.width = this.root.clientWidth
         this.height = this.root.clientHeight
+        // A reflow invalidates detached measurements. Collapse the TOC reserve
+        // before restoring the live anchor, even if its frame is still loading.
+        this.#measuredSpacers = new WeakSet()
+        if (this.#tocSpacer) {
+            this.#tocSpacer.style.height = '0'
+            this.#tocSpacer = null
+        }
         this.#schedule()
         for (const chapter of this.#chapters.values()) {
             chapter.style(this.handlers.css(settings), settings, this.height)
@@ -214,6 +223,7 @@ export class ContinuousReader {
 
     #evict(chapter) {
         this.#chapters.delete(chapter.index)
+        this.#measuredSpacers.add(chapter.slot)
         if (this.#position?.chapter === chapter) this.#position = null
         chapter.destroy()
     }
@@ -272,6 +282,7 @@ export class ContinuousReader {
             const above = chapter.bottom <= y && slot !== this.#slots.at(-1)
             chapter.measure(this.minHeight)
             this.#chapters.set(index, chapter)
+            if (slot === this.#tocSpacer) this.#tocSpacer = null
             const delta = chapter.height - reserved
             if (above && delta && !this.#navigating) this.#setY(y + delta)
             chapter.show(() => this.#measure(chapter))
@@ -332,6 +343,8 @@ export class ContinuousReader {
 
     #retry(index, error) {
         this.#failed.add(index)
+        if (this.#tocSpacer && +this.#tocSpacer.dataset.slot === index)
+            this.#measuredSpacers.delete(this.#tocSpacer)
         console.warn('EPUB section unavailable', index, error)
         const button = document.createElement('button')
         button.textContent = '↻ ' + (navigator.language.startsWith('zh') ? '重試載入章節' : 'Retry chapter')
@@ -344,7 +357,17 @@ export class ContinuousReader {
         this.root.append(button)
     }
 
-    async goTo(target) {
+    // Keep only the next spacer needed on a reverse crossing. A missing
+    // neighbour is a gap, not evidence of where the earlier section belongs.
+    #reverseSpacer(index) {
+        const previous = adjacent(this.sections, index, -1)
+        if (!this.#chapters.has(previous)) return
+        const earlier = adjacent(this.sections, previous, -1)
+        return this.#slots.find(slot => +slot.dataset.slot === earlier &&
+            this.#measuredSpacers.has(slot) && slot.offsetHeight > 0)
+    }
+
+    async goTo(target, { fromToc = false } = {}) {
         if (this.#disposed) return
         let resolved = this.view.resolveNavigation(target)
         if (target?.fraction <= 0) resolved = { index: adjacent(this.sections, -1, 1), anchor: 0 }
@@ -369,8 +392,9 @@ export class ContinuousReader {
                 const wanted = windowIndices(this.sections, index, 1)
                 for (const chapter of this.#ordered())
                     if (!wanted.includes(chapter.index)) this.#evict(chapter)
+                this.#tocSpacer = fromToc ? this.#reverseSpacer(index) : null
                 this.#slots = this.#slots.filter(slot => {
-                    if (this.#chapters.has(+slot.dataset.slot)) return true
+                    if (slot === this.#tocSpacer || this.#chapters.has(+slot.dataset.slot)) return true
                     slot.remove()
                     return false
                 })
@@ -415,6 +439,7 @@ export class ContinuousReader {
         cancelAnimationFrame(this.#frame)
         this.#pending?.destroy()
         this.#discardPrepared()
+        this.#tocSpacer = null
         this.#slots.length = 0
         for (const chapter of this.#chapters.values()) chapter.destroy()
         this.#chapters.clear()
