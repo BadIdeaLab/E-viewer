@@ -140,17 +140,21 @@ view.addEventListener('load', ({ detail: { doc } }) => {
 let previewSession = null
 let lastCFI = null
 let atEnd = false
+let opening = true
+let initialPosition
 const relocate = detail => {
     if (previewSession) return
     if (detail.cfi === lastCFI && atEnd === (detail.fraction === 1)) return
     lastCFI = detail.cfi
     atEnd = detail.fraction === 1
-    post({
+    const message = {
         type: 'relocate',
         cfi: detail.cfi ?? null,
         fraction: detail.fraction ?? 0,
         chapter: detail.tocItem?.label ?? null,
-    })
+    }
+    if (opening) initialPosition = message
+    else post(message)
 }
 
 let scroll = null
@@ -313,6 +317,13 @@ window.reader = {
         })
         ready = true
         await enqueue(() => switchMode(lastLocation, true))
+        // A vertical section can enqueue a switch to pagination during goTo.
+        await switching
+        // Reveal only the positioned document. Give it a paint opportunity
+        // beneath the native cover before signalling Flutter, even without a CFI.
+        await nextFrame()
+        document.body.removeAttribute('data-opening')
+        await nextFrame()
         const { book } = view
         const title = book.metadata?.title
         post({
@@ -324,6 +335,9 @@ window.reader = {
             elapsedMs: Math.round(performance.now() - started),
             decompression,
         })
+        opening = false
+        if (initialPosition) post(initialPosition)
+        initialPosition = null
     },
     apply,
     preview,

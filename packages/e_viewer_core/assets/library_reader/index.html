@@ -11,6 +11,11 @@ html, body {
     -webkit-text-size-adjust: none;
     -webkit-tap-highlight-color: transparent;
 }
+/* Keep layout and font loading live without exposing intermediate chapters. */
+body[data-opening] {
+    opacity: 0;
+    pointer-events: none;
+}
 foliate-view {
     display: block;
     width: 100%;
@@ -23,5 +28,5 @@ foliate-view[data-reflowable]::part(filter) {
 </style>
 <script type="module" src="reader.js"></script>
 </head>
-<body></body>
+<body data-opening></body>
 </html>

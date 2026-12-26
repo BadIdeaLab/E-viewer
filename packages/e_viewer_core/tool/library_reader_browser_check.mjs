@@ -11,6 +11,7 @@ import { checkReaderGestures } from './library_reader_gesture_checks.mjs'
 import { checkReaderIllustrations } from './library_reader_illustration_checks.mjs'
 import { checkScrollPlates } from './library_reader_plate_checks.mjs'
 import { checkTrace } from './library_reader_trace_checks.mjs'
+import { checkReaderOpening } from './library_reader_opening_checks.mjs'
 import { checkReaderStyle } from './library_reader_style_checks.mjs'
 import { checkContinuousReader } from './library_reader_scroll_checks.mjs'
 
@@ -163,6 +164,7 @@ try {
     await devtools.evaluate(`window.reader.open(${JSON.stringify(args['--book'])}, null)`)
     await waitMessage('opened')
     const opened = (await messages()).find(m => m.type === 'opened')
+    assert.deepEqual((await messages()).slice(0, 2).map(m => m.type), ['ready', 'opened'])
     if (userBook) assert.ok(typeof opened.title === 'string' && opened.title.length > 0)
     else assert.equal(opened.title, 'Compatibility Test')
     assert.equal(opened.decompression, mode === 'native' ? 'native' : 'javascript')
@@ -234,6 +236,7 @@ try {
     if (!userBook && args['--scroll'] === 'true') {
         await checkScrollPlates(devtools, waitFor)
         await checkTrace(devtools, waitFor)
+        await checkReaderOpening(devtools, waitFor)
         assert.deepEqual(await devtools.evaluate('window.__cspViolations'), [])
     }
     assert.ok(!devtools.urls.some(url => /\.wasm(?:\?|$)/.test(url)), 'no WASM fallback should be requested')

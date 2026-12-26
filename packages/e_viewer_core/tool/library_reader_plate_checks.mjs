@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // Executed only on a fresh browser test page; no personal EPUB or disk fixture.
-export async function openPlates(textOnly = false, record = false, picture = false, cfi = null) {
+export async function openPlates(textOnly = false, record = false, picture = false, cfi = null, fixed = false) {
     const { zipSync, strToU8 } = await import(new URL('./vendor/fflate.js', location.href))
     const files = { mimetype: strToU8('application/epub+zip') }
     const add = (path, text) => { files[path] = strToU8(text) }
@@ -21,10 +21,11 @@ export async function openPlates(textOnly = false, record = false, picture = fal
         ${sections.map((_, i) => `<li><a href="s${i}.xhtml">Chapter ${i + 1}</a></li>`).join('')}
         </ol></nav></body></html>`)
     sections.forEach((body, i) => add(`s${i}.xhtml`,
-        `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title></head><body>${body}</body></html>`))
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title>${fixed ? '<meta name="viewport" content="width=400,height=780"/>' : ''}</head><body>${body}</body></html>`))
     add('book.opf', `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="id">test</dc:identifier><dc:title>Test</dc:title><dc:language>en</dc:language>
+            ${fixed ? '<meta property="rendition:layout">pre-paginated</meta>' : ''}
         </metadata><manifest>
             <item id="toc" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
             ${pictures.map((_, i) => `<item id="p${i}" href="p${i}.svg" media-type="image/svg+xml"/>`).join('')}
