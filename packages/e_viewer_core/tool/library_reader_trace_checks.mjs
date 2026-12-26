@@ -28,13 +28,16 @@ async function observe(route, stress, pause) {
     const target = frame(3)
     const chapter = document.querySelector('foliate-view').book.sections[1]
     const load = chapter.load
-    if (stress === 'delay' || stress === 'retry') {
-        chapter.load = async function () {
+    let prepared = 0
+    chapter.load = async function () {
+        if (stress === 'retry' && !prepared) {
             chapter.load = load
-            if (stress === 'retry') throw Error('Synthetic failure; private message')
-            await new Promise(resolve => setTimeout(resolve, 170))
-            return load.call(this)
+            throw Error('Synthetic failure; private message')
         }
+        if (stress === 'delay') await new Promise(resolve => setTimeout(resolve, 170))
+        const url = await load.call(this)
+        prepared++
+        return url
     }
     const y = target.offsetTop - 120
     const doc = target.contentDocument
@@ -48,15 +51,34 @@ async function observe(route, stress, pause) {
         await until(() => root.querySelector('button'))
         root.querySelector('button').click()
     }
-    if (!pause) touch('touchend')
+    // An already measured spacer can mount immediately, even during contact.
+    // Otherwise require resource-only preparation until close or truly still.
+    const reserved = route.startsWith('warm') || route === 'natural'
+    const near = stress === 'near'
+    const glide = stress === 'glide'
+    if (glide || (!pause && !near)) touch('touchend')
+    let deferred
+    if (!reserved && stress !== 'retry') {
+        await until(() => prepared)
+        if (glide) root.dispatchEvent(new Event('scrollend'))
+        const steps = glide || near || (pause && stress === 'none') ? 12 : 2
+        for (let i = 0; i < steps; i++) {
+            if (glide) root.scrollBy(0, -3)
+            await next()
+        }
+        deferred = !frame(1) && live(2) && live(3) && live(4)
+        if (near) root.scrollTo(0, 100)
+    }
+    if (pause && !reserved && !near && !glide) touch('touchend')
     await until(() => live(1))
+    if (near || (reserved && pause)) touch('touchend')
+    chapter.load = load
     if (stress === 'height') {
         const body = frame(2).contentDocument.body
         const old = frame(2).offsetHeight
         body.style.paddingTop = '320px'
         await until(() => frame(2).offsetHeight > old)
     }
-    if (pause) touch('touchend')
     for (let i = 0; i < 4; i++) await next()
     const reports = () => window.__readerMessages.filter(m => m.type === 'readerTrace')
     const before = reports().length
@@ -64,6 +86,7 @@ async function observe(route, stress, pause) {
     window.reader.stopTrace()
     window.reader.stopTrace()
     return {
+        deferred, prepared, previousTop: frame(2).getBoundingClientRect().top,
         before, reports: reports(), top: target.getBoundingClientRect().top,
         count: root.querySelectorAll('iframe').length,
         errors: window.__readerMessages.filter(m => m.type === 'error').length,
@@ -85,7 +108,7 @@ export async function checkTrace(devtools, waitFor) {
         assert.ok(cfi)
         const cases = ['resume','direct','directRepeat','warm','warmRepeat','natural','another']
             .map(route => [route, 'none'])
-        for (const stress of ['delay','retry','height','clear']) cases.push(['direct', stress])
+        for (const stress of ['delay','retry','height','clear','glide','near']) cases.push(['direct', stress])
         for (const [route, stress] of cases) {
             let expected
             for (const record of [false, true]) {
@@ -95,6 +118,13 @@ export async function checkTrace(devtools, waitFor) {
                 assert.equal(errors, 0)
                 assert.equal(before, 0)
                 assert.equal(count, 3)
+                if (result.deferred != null) {
+                    assert.ok(result.deferred, route + '/' + stress + ': premature mount or eviction')
+                    assert.equal(result.prepared, 1, 'reuse the prepared resource')
+                }
+                if (stress === 'near') assert.ok(Math.abs(result.previousTop + 100) <= 1)
+                else if (stress !== 'height')
+                    assert.ok(Math.abs(top - (stress === 'glide' ? 156 : 120)) <= 1, route + ': anchor')
                 if (!record) expected = top
                 assert.ok(Math.abs(top - expected) <= 1, 'recording changed the anchor')
                 if (!record || stress === 'clear') {
@@ -118,6 +148,8 @@ export async function checkTrace(devtools, waitFor) {
                 if (route.startsWith('warm') || route === 'natural') assert.ok(!has('insert'))
                 else {
                     assert.ok(has('insert'), route)
+                    assert.equal(rows.filter(r => r[1] === 'insert').length, 1)
+                    assert.equal(rows.find(r => r[1] === 'insert')[2] === 'held', stress === 'near')
                     const id = rows.find(row => row[1] === 'insert')[5]
                     for (const name of ['write','read1','read2'])
                         assert.ok(rows.some(row => row[1] === name && row[5] === id))

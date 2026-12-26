@@ -35,6 +35,49 @@ export const scrollWindow = (sections, visible, direction) => {
     return wanted
 }
 
+// A live neighbour already spans the visible boundary. Only grow the
+// scroll surface beyond it while moving if we are close to running out.
+export const canWaitAbove = (index, firstVisible, distance, height, measured) =>
+    index < firstVisible && !measured && height > 0 && distance > height * 2
+
+// Only sampled while an optional prepend is pending. An early scrollend
+// or a slow frame alone must not turn a fling into an idle window.
+export class ScrollRest {
+    #since
+    #y
+    #frames = 0
+    #elapsed = 0
+    #contact = null
+
+    get held() { return this.#contact !== null }
+    readyAt(y) {
+        return !this.held && this.#y === y && this.#frames >= 4 && this.#elapsed >= 120
+    }
+
+    touch(source, active) {
+        if (!active && this.#contact !== source) return
+        this.#contact = active ? source : null
+        this.interrupt()
+    }
+
+    interrupt() {
+        this.#frames = this.#elapsed = 0
+        this.#since = undefined
+    }
+
+    sample(y, now) {
+        if (this.held) return false
+        if (this.#since == null || y !== this.#y) {
+            this.interrupt()
+            this.#since = now
+            this.#y = y
+        }
+        this.#frames++
+        this.#elapsed = now - this.#since
+        return this.readyAt(y)
+    }
+}
+
 const firstLine = (doc, node, y) => {
     const range = doc.createRange()
     range.selectNodeContents(node)

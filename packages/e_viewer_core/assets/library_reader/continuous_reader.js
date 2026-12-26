@@ -1,6 +1,6 @@
 import { SectionProgress } from '../foliate/progress.js'
 import { ScrollChapter } from './scroll_chapter.js'
-import { adjacent, windowIndices, visibleRange, anchorTop, slotAt, scrollWindow } from './scroll_position.js'
+import { adjacent, windowIndices, visibleRange, anchorTop, slotAt, scrollWindow, canWaitAbove, ScrollRest } from './scroll_position.js'
 
 // One native scroll surface. Only the active section and its two neighbours
 // own documents. No touch handler, scroll snap or timer drives scrollTop.
@@ -12,6 +12,8 @@ export class ContinuousReader {
     #tocSpacer
     #prepared
     #preloading = false
+    #rest = new ScrollRest()
+    #restFrame
     #queue = Promise.resolve()
     #generation = 0
     #direction = 1
@@ -33,7 +35,11 @@ export class ContinuousReader {
         this.root.id = 'reader-scroll'
         this.root.style.cssText = 'position:absolute;inset:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain'
         document.body.append(this.root)
-        this.root.addEventListener('scroll', () => this.#schedule(), { passive: true })
+        this.#watchContact(this.root)
+        this.root.addEventListener('scroll', () => {
+            this.#rest.interrupt()
+            this.#schedule()
+        }, { passive: true })
         this.#resize = new ResizeObserver(() => {
             if (this.width !== this.root.clientWidth || this.height !== this.root.clientHeight)
                 this.apply(this.settings)
@@ -69,6 +75,37 @@ export class ContinuousReader {
     // slot above the first visible chapter still ends at logical Y = 0.
     // Normalize reads only; never write back just to stop overscroll.
     get #readingY() { return Math.max(0, this.root.scrollTop) }
+
+    #watchContact(target) {
+        const options = { capture: true, passive: true }
+        const update = event => {
+            if (this.#disposed) return
+            this.#rest.touch(target, event.touches.length !== 0)
+            if (this.#prepared) this.#checkRest()
+        }
+        for (const type of ['touchstart', 'touchend', 'touchcancel'])
+            target.addEventListener(type, update, options)
+    }
+
+    #checkRest() {
+        if (this.#restFrame != null || this.#rest.held || this.#disposed) return
+        this.#restFrame = requestAnimationFrame(now => {
+            this.#restFrame = null
+            if (!this.#prepared || this.#navigating || this.#disposed || this.#rest.held) return
+            if (this.#rest.sample(this.root.scrollTop, now)) this.#schedule()
+            else this.#checkRest()
+        })
+    }
+
+    #shouldWait(index) {
+        const y = this.#readingY
+        const first = this.#slots[slotAt(this.#slots, y)]
+        if (!first || index >= +first.dataset.slot) return false
+        const slot = this.#slots.find(s => +s.dataset.slot === index)
+        const measured = !!slot?.offsetHeight && this.#measuredSpacers.has(slot)
+        return canWaitAbove(index, +first.dataset.slot, y - first.offsetTop, this.height, measured)
+            && !this.#rest.readyAt(this.root.scrollTop)
+    }
 
     #wanted() {
         if (!this.#slots.length) return []
@@ -180,6 +217,7 @@ export class ContinuousReader {
         this.height = this.root.clientHeight
         // A reflow invalidates detached measurements. Collapse the TOC reserve
         // before restoring the live anchor, even if its frame is still loading.
+        this.#rest.interrupt()
         this.#measuredSpacers = new WeakSet()
         if (this.#tocSpacer) {
             this.handlers.trace?.event('invalid', +this.#tocSpacer.dataset.slot)
@@ -234,6 +272,7 @@ export class ContinuousReader {
 
     #evict(chapter) {
         this.#chapters.delete(chapter.index)
+        this.#rest.touch(chapter.doc, false)
         this.handlers.trace?.untrack(chapter.doc)
         this.handlers.trace?.event('evict', chapter.index, this.#chapters.size)
         this.#measuredSpacers.add(chapter.slot)
@@ -243,6 +282,8 @@ export class ContinuousReader {
 
     #discardPrepared() {
         if (this.#prepared) this.handlers.trace?.event('discard', this.#prepared.index)
+        cancelAnimationFrame(this.#restFrame)
+        this.#restFrame = null
         this.#prepared?.destroy()
         this.#prepared = null
     }
@@ -281,6 +322,12 @@ export class ContinuousReader {
             this.handlers.trace?.event('mount', index, this.#chapters.size + 1)
             await chapter.mount(slot)
             if (generation !== this.#generation || chapter.closed) return
+            // A new gesture or reversal may have started while the hidden
+            // frame loaded. Discard before measuring, not after moving the page.
+            if (!this.#navigating && (!this.#wanted().includes(index) || this.#shouldWait(index))) {
+                this.#schedule()
+                return
+            }
             if (chapter.vertical) {
                 this.handlers.vertical(index, this.#navigating && this.#active === index)
                 return
@@ -288,6 +335,7 @@ export class ContinuousReader {
             const doc = chapter.doc
             doc.documentElement.lang ||= this.view.language.canonical ?? ''
             if (!this.view.language.isCJK) doc.documentElement.dir ||= this.view.language.direction ?? ''
+            this.#watchContact(doc)
             this.handlers.attach(doc)
             doc.addEventListener('click', event => {
                 const link = event.target.closest?.('a[href]')
@@ -338,10 +386,15 @@ export class ContinuousReader {
                     return
                 }
                 try {
-                    this.handlers.trace?.event('want', index, this.#direction)
+                    if (index !== this.#prepared?.index)
+                        this.handlers.trace?.event('want', index, this.#direction)
                     if (!await this.#prepare(index, generation)) return
                     const current = this.#wanted()
                     if (index !== current.find(i => !this.#chapters.has(i) && !this.#failed.has(i))) continue
+                    if (this.#shouldWait(index)) {
+                        this.#checkRest()
+                        return
+                    }
                     if (this.#chapters.size === 3) {
                         // If three short chapters are on screen, prepare the
                         // fourth resource but don't create a fourth iframe.
@@ -417,6 +470,7 @@ export class ContinuousReader {
         const nav = this.handlers.trace?.navigate(index, target, fromToc)
         this.#pending?.destroy()
         this.#discardPrepared()
+        this.#rest = new ScrollRest()
         this.#navigating = true
         this.#failed.clear()
         this.root.querySelectorAll('button').forEach(b => b.remove())

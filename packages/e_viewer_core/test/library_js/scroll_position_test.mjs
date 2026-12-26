@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { adjacent, windowIndices, scrollWindow, slotAt } from '../../assets/library_reader/scroll_position.js'
+import { adjacent, windowIndices, scrollWindow, slotAt, canWaitAbove, ScrollRest } from '../../assets/library_reader/scroll_position.js'
 
 const sections = [{}, { linear: 'no' }, {}, {}, { linear: 'no' }, {}]
+
+test('only an unmeasured, distant prepend can wait', () => {
+    for (const distance of [0, 100, 1560]) {
+        assert.equal(canWaitAbove(1, 2, distance, 780, false), false)
+    }
+    assert.equal(canWaitAbove(1, 2, 1561, 780, false), true)
+    assert.equal(canWaitAbove(1, 2, 121691, 780, false), true)
+    assert.equal(canWaitAbove(1, 2, 121691, 780, true), false)
+    assert.equal(canWaitAbove(2, 2, 121691, 780, false), false)
+    assert.equal(canWaitAbove(3, 2, 121691, 780, false), false)
+    assert.equal(canWaitAbove(1, 2, 121691, 0, false), false)
+})
+
+test('contact, momentum, a single long frame and renewed input are not rest', () => {
+    const rest = new ScrollRest()
+    const doc = {}
+    rest.touch(doc, true)
+    rest.touch({}, false)
+    for (const ms of [0, 50, 100, 150, 200]) assert.equal(rest.sample(50, ms), false)
+    rest.touch(doc, false)
+    assert.equal(rest.held, false)
+    for (const ms of [300, 500, 516]) assert.equal(rest.sample(50, ms), false)
+    for (let i = 0; i < 15; i++) assert.equal(rest.sample(49 - i / 2, 532 + 16 * i), false)
+    for (const ms of [772, 788, 804]) assert.equal(rest.sample(42, ms), false)
+    assert.equal(rest.sample(42, 884), true)
+    assert.equal(rest.readyAt(42.25), false)
+    rest.interrupt()
+    assert.equal(rest.readyAt(42), false)
+})
 
 test('preloads in travel order, excluding non-linear sections', () => {
     assert.deepEqual(windowIndices(sections, 2, 1), [2, 3, 0])
