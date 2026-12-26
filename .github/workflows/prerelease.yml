@@ -10,6 +10,10 @@ on:
         required: true
         default: intel
         options: [intel, apple-silicon]
+      reader_diagnostics:
+        description: 'Offer opt-in, local-only reading diagnostics'
+        type: boolean
+        default: false
       tag:
         description: 'Pre-release tag matching pubspec.yaml (example: v0.1.0-alpha.3 for 0.1.0+3)'
         required: true
@@ -24,6 +28,7 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ inputs.tag }}
+  READER_DIAGNOSTICS: ${{ inputs.reader_diagnostics }}
 
 jobs:
   check:
@@ -46,6 +51,7 @@ jobs:
     uses: ./.github/workflows/ios-unsigned.yml
     with:
       mac_host: ${{ inputs.mac_host }}
+      reader_diagnostics: ${{ inputs.reader_diagnostics }}
 
   android:
     needs: check
@@ -79,10 +85,10 @@ jobs:
               cd "$package"
               flutter pub get --enforce-lockfile
               flutter analyze --no-pub
-              flutter test --no-pub
+              flutter test --no-pub --dart-define=EVIEWER_READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
             )
           done
-          flutter build apk --release --no-pub
+          flutter build apk --release --no-pub --dart-define=EVIEWER_READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
       - name: Check APK version, architectures, signature and bundled reader
         run: |
           set -euo pipefail

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'data/library_database.dart';
 import 'data/library_repository.dart';
+import 'reader_diagnostics.dart';
 import 'series/series_index.dart';
 import 'series/shelf_entries.dart';
 
@@ -34,6 +35,15 @@ class LibraryModel extends ChangeNotifier {
   List<LibraryCollectionBook> memberships = [];
   bool grid = true;
   bool busy = false;
+
+  TraceScenario? nextTrace;
+
+  TraceScenario? consumeTrace() {
+    final value = nextTrace;
+    if (value != null) change(() => nextTrace = null);
+    return readerDiagnostics ? value : null;
+  }
+
   String query = '';
   int? collection;
   LibrarySort sort = LibrarySort.recent;

@@ -3,6 +3,10 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
     inputs:
+      reader_diagnostics:
+        description: 'Offer opt-in, local-only reading diagnostics'
+        type: boolean
+        default: false
       mac_host:
         description: 'Mac build host (iPhone output stays arm64)'
         type: choice
@@ -11,6 +15,9 @@ on:
         options: [intel, apple-silicon]
   workflow_call:
     inputs:
+      reader_diagnostics:
+        type: boolean
+        default: false
       mac_host:
         type: string
         default: intel
@@ -36,6 +43,7 @@ jobs:
         shell: bash
     env:
       CI: 'true'
+      READER_DIAGNOSTICS: ${{ inputs.reader_diagnostics }}
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
     steps:
       - name: Check the current run before accessing the repository
@@ -85,12 +93,12 @@ jobs:
               cd "$package"
               flutter pub get --enforce-lockfile
               flutter analyze --no-pub
-              flutter test --no-pub
+              flutter test --no-pub --dart-define=EVIEWER_READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
             )
           done
 
       - name: Build for iPhone without signing
-        run: flutter build ios --release --no-codesign --no-pub
+        run: flutter build ios --release --no-codesign --no-pub --dart-define=EVIEWER_READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
 
       - name: Check device app and bundled reader
         run: |

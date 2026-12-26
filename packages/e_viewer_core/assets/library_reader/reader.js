@@ -7,6 +7,7 @@ import { configureZipDecompression } from './compression.js'
 import { attachIllustrationMargins, attachReaderGestures } from './gestures.js'
 import { markSingleImageDocument, singleImageCSS } from './illustrations.js'
 import { ContinuousReader } from './continuous_reader.js'
+import { ReaderTrace } from './reader_trace.js'
 import { markProse, needsReflow, normalizeStyle, proseCSS } from './reader_style.js'
 
 const post = message => window.ReaderBridge?.postMessage(JSON.stringify(message))
@@ -100,7 +101,15 @@ const showImage = src => {
 
 const reportError = error => post({ type: 'error', message: String(error?.message ?? error) })
 const getFlow = () => settings.flow
-const onTap = () => post({ type: 'tap' })
+let trace
+const onTap = () => {
+    trace?.menu()
+    post({ type: 'tap' })
+}
+const clearTrace = () => {
+    trace?.clear()
+    trace = null
+}
 attachIllustrationMargins(view, getFlow, onTap)
 const paintDocument = doc => {
     const style = doc.documentElement.style
@@ -166,6 +175,7 @@ const switchMode = async (target, initial = false) => {
         }
         view.style.display = 'none'
         scroll = new ContinuousReader(view, {
+            get trace() { return trace },
             css: getCSS, relocate, error: reportError,
             attach: doc => attach(doc, true),
             link: href => scroll.goTo(href).catch(reportError),
@@ -179,6 +189,7 @@ const switchMode = async (target, initial = false) => {
         scroll.apply(settings)
         await scroll.goTo(target ?? view.book.sections.findIndex(section => section.linear !== 'no'))
     } else {
+        trace?.event('paged')
         if (scroll) {
             await scroll.destroy()
             scroll = null
@@ -279,7 +290,14 @@ const flattenTOC = (items, depth = 0) => (items ?? []).flatMap(item => [
 ])
 
 window.reader = {
-    async open(url, lastLocation) {
+    stopTrace() {
+        const summary = trace?.take()
+        trace = null
+        if (summary) post({ type: 'readerTrace', ...summary })
+    },
+    clearTrace,
+    async open(url, lastLocation, record = false) {
+        if (record === true && !ready && !document.hidden) trace = new ReaderTrace(Boolean(lastLocation))
         const started = performance.now()
         const decompression = await configureZipDecompression()
         await view.open(url)
@@ -327,7 +345,10 @@ window.reader = {
 }
 
 document.addEventListener('visibilitychange', () => {
-    if (document.hidden) scroll?.report()
+    if (document.hidden) {
+        clearTrace()
+        scroll?.report()
+    }
 })
 
 post({

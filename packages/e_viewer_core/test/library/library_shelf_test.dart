@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:e_viewer_core/src/data/library_database.dart';
 import 'package:e_viewer_core/src/data/library_repository.dart';
 import 'package:e_viewer_core/src/library_model.dart';
+import 'package:e_viewer_core/src/reader_diagnostics.dart';
 import 'package:e_viewer_core/src/screens/library_shelf.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
@@ -78,6 +79,43 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('diagnostic entry is gated, optional and consumed once', (
+    tester,
+  ) async {
+    await pump(tester);
+    final launcher = find.byTooltip('Record next reading');
+    if (!readerDiagnostics) {
+      expect(launcher, findsNothing);
+      return;
+    }
+    expect(model.consumeTrace(), isNull);
+    await tester.tap(launcher);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Jump with contents'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Cancel recording'), findsOneWidget);
+    expect(model.consumeTrace(), TraceScenario.contents);
+    expect(model.consumeTrace(), isNull);
+    await tester.pumpAndSettle();
+    await tester.tap(launcher);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Scroll across chapters'));
+    await tester.pumpAndSettle();
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(model.consumeTrace(), isNull);
+  });
 
   testWidgets('shelf has no exit button and blocks back only during import', (
     tester,

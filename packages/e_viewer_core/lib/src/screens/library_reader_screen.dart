@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:async';
 
 import '../reader_asset_server.dart';
+import '../reader_diagnostics.dart';
+import 'reader_diagnostic_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../data/library_database.dart';
@@ -17,10 +19,12 @@ class LibraryReaderScreen extends StatefulWidget {
     super.key,
     required this.book,
     required this.repository,
+    this.scenario,
   });
 
   final LocalBook book;
   final LibraryRepository repository;
+  final TraceScenario? scenario;
 
   @override
   State<LibraryReaderScreen> createState() => _LibraryReaderScreenState();
@@ -51,6 +55,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   Color? _previewPaper;
   int _request = 0;
   Completer<bool>? _finishing;
+  late bool _recording = readerDiagnostics && widget.scenario != null;
+  final _report = ValueNotifier<ReaderTraceReport?>(null);
+  Completer<ReaderTraceReport?>? _pendingTrace;
 
   @override
   void initState() {
@@ -133,6 +140,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   Future<void> _leave() async {
     if (_leaving) return;
     _leaving = true;
+    _discardTrace();
     _openTimer?.cancel();
     try {
       await _progressWriter.flush();
@@ -149,6 +157,11 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (_recording || _report.value != null) setState(_discardTrace);
+    }
     if (state != AppLifecycleState.resumed) {
       unawaited(_progressWriter.flush().catchError((Object _) {}));
     }
@@ -158,12 +171,73 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _openTimer?.cancel();
+    _discardTrace();
+    _report.dispose();
     _progressWriter.dispose();
     unawaited(_server?.close());
     super.dispose();
   }
 
+  void _discardTrace() {
+    if (!_recording && _report.value == null && _pendingTrace == null) return;
+    _recording = false;
+    _report.value = null;
+    final pending = _pendingTrace;
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+    unawaited(
+      _controller
+          .runJavaScript('void window.reader?.clearTrace()')
+          .catchError((Object _) {}),
+    );
+  }
+
+  Future<void> _reviewTrace() async {
+    if (_pendingTrace != null || _leaving || widget.scenario == null) return;
+    if (_recording) {
+      final pending = _pendingTrace = Completer<ReaderTraceReport?>();
+      ReaderTraceReport? report;
+      try {
+        await _controller.runJavaScript('void window.reader.stopTrace()');
+        report = await pending.future.timeout(const Duration(seconds: 3));
+      } on Object {
+        // A missing diagnostic result must not put the reader in an error state.
+      } finally {
+        _pendingTrace = null;
+      }
+      if (!mounted || !_recording || _leaving) return;
+      if (report == null) {
+        setState(_discardTrace);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t(
+                'No recording available. Arm again from the library.',
+                '這次沒有可用記錄。請從書架重新啟用。',
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+      setState(() {
+        _recording = false;
+        _report.value = report;
+      });
+    }
+    if (_report.value != null && mounted) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => TraceReview(
+          scenario: widget.scenario!,
+          report: _report,
+          clear: () => setState(_discardTrace),
+        ),
+      );
+    }
+  }
+
   void _log(String line) {
+    if (readerDiagnostics) return;
     debugPrint('EPUB reader: $line');
   }
 
@@ -178,13 +252,20 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
       return;
     }
     switch (decoded['type']) {
+      case 'readerTrace':
+        final pending = _pendingTrace;
+        if (_recording && pending != null && !pending.isCompleted) {
+          pending.complete(
+            ReaderTraceReport.parse(decoded, message.message.length),
+          );
+        }
       case 'ready':
         _log('${decoded['userAgent']}');
         _runJavaScript(
           'window.reader.apply(${jsonEncode(_preferences.webSettings)})',
         );
         _runJavaScript(
-          'window.reader.open(${jsonEncode(_server!.bookPath)}, ${jsonEncode(_cfi)})',
+          'window.reader.open(${jsonEncode(_server!.bookPath)}, ${jsonEncode(_cfi)}, $_recording)',
         );
       case 'opened':
         _openTimer?.cancel();
@@ -282,6 +363,7 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
                             ),
                             TextButton(
                               onPressed: () async {
+                                _discardTrace();
                                 await _server?.close();
                                 if (!mounted) return;
                                 setState(() {
@@ -331,6 +413,16 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (_recording || _report.value != null)
+            IconButton(
+              tooltip: _recording
+                  ? t('Stop and review', '停止並查看記錄')
+                  : t('Review summary', '查看摘要'),
+              icon: Icon(
+                _recording ? Icons.monitor_heart : Icons.fact_check_outlined,
+              ),
+              onPressed: _opened ? _reviewTrace : null,
+            ),
           IconButton(
             tooltip: t('Themes & settings', '主題與設定'),
             icon: const Icon(Icons.text_fields),
@@ -354,6 +446,14 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            if (_recording || _report.value != null)
+              TextButton.icon(
+                onPressed: _opened ? _reviewTrace : null,
+                icon: const Icon(Icons.monitor_heart_outlined),
+                label: Text(
+                  t('Review before leaving · cleared on exit', '離開會清除記錄，點此查看'),
+                ),
+              ),
             Slider(
               value: _fraction.clamp(0, 1),
               onChanged: _opened && _error == null

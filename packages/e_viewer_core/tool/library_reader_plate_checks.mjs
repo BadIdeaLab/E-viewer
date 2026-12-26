@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // Executed only on a fresh browser test page; no personal EPUB or disk fixture.
-async function openPlates(textOnly = false) {
+export async function openPlates(textOnly = false, record = false, picture = false, cfi = null) {
     const { zipSync, strToU8 } = await import(new URL('./vendor/fflate.js', location.href))
     const files = { mimetype: strToU8('application/epub+zip') }
     const add = (path, text) => { files[path] = strToU8(text) }
@@ -15,6 +15,7 @@ async function openPlates(textOnly = false) {
     })
     const text = '<p>Test paragraph</p>'.repeat(50)
     const sections = textOnly ? Array(8).fill(text) : [pictures.join(''), text, ...pictures, text]
+    if (picture) sections[3] = pictures[1] + text
     add('nav.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
         <head><title>Contents</title></head><body><nav epub:type="toc"><ol>
         ${sections.map((_, i) => `<li><a href="s${i}.xhtml">Chapter ${i + 1}</a></li>`).join('')}
@@ -30,7 +31,7 @@ async function openPlates(textOnly = false) {
             ${sections.map((_, i) => `<item id="s${i}" href="s${i}.xhtml" media-type="application/xhtml+xml"/>`).join('')}
         </manifest><spine>${sections.map((_, i) => `<itemref idref="s${i}"${textOnly && i === 6 ? ' linear="no"' : ''}/>`).join('')}</spine></package>`)
     await window.reader.apply({ flow: 'scrolled', marginBlock: 56, marginInline: 4 })
-    await window.reader.open(new File([zipSync(files)], 'plates.epub'), null)
+    await window.reader.open(new File([zipSync(files)], 'plates.epub'), cfi, record)
 }
 
 async function traverse() {

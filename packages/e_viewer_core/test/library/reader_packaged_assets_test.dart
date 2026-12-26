@@ -20,6 +20,7 @@ void main() {
         'assets/library_reader/gestures.js',
         'assets/library_reader/illustrations.js',
         'assets/library_reader/continuous_reader.js',
+        'assets/library_reader/reader_trace.js',
         'assets/library_reader/scroll_chapter.js',
         'assets/library_reader/scroll_position.js',
         'assets/library_reader/compression.js',

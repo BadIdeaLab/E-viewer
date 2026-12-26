@@ -6,6 +6,8 @@ import '../data/library_database.dart';
 import '../data/library_repository.dart';
 import '../library_model.dart';
 import '../library_text.dart';
+import '../reader_diagnostics.dart';
+import 'reader_diagnostic_controls.dart';
 import '../series/import_plan.dart';
 import '../series/series_index.dart';
 import '../series/shelf_entries.dart';
@@ -22,17 +24,28 @@ class LibraryShelf extends StatefulWidget {
   State<LibraryShelf> createState() => _LibraryShelfState();
 }
 
-class _LibraryShelfState extends State<LibraryShelf> {
+class _LibraryShelfState extends State<LibraryShelf>
+    with WidgetsBindingObserver {
   bool _opening = false;
   final _search = TextEditingController();
   @override
   void initState() {
     super.initState();
     _search.text = context.read<LibraryModel>().query;
+    if (readerDiagnostics) WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      context.read<LibraryModel>().consumeTrace();
+    }
   }
 
   @override
   void dispose() {
+    if (readerDiagnostics) WidgetsBinding.instance.removeObserver(this);
     _search.dispose();
     super.dispose();
   }
@@ -131,12 +144,16 @@ class _LibraryShelfState extends State<LibraryShelf> {
   Future<void> _open(LocalBook book) async {
     if (_opening) return;
     _opening = true;
-    final repository = context.read<LibraryModel>().repository;
+    final model = context.read<LibraryModel>();
+    final scenario = model.consumeTrace();
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              LibraryReaderScreen(book: book, repository: repository),
+          builder: (_) => LibraryReaderScreen(
+            book: book,
+            repository: model.repository,
+            scenario: scenario,
+          ),
         ),
       );
     } finally {
@@ -252,6 +269,11 @@ class _LibraryShelfState extends State<LibraryShelf> {
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
+            if (readerDiagnostics)
+              DiagnosticLauncher(
+                selected: model.nextTrace,
+                onChange: (next) => model.change(() => model.nextTrace = next),
+              ),
             if (series == null)
               IconButton(
                 tooltip: t('Collections', '管理分類'),

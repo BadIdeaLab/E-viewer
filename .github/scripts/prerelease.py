@@ -89,6 +89,9 @@ def publish(tag, sha, directory):
              "Use a test library and retain your original EPUBs.\n\n"
              f"Source: {sha} · [Build](https://github.com/{REPO}/actions/runs/"
              f"{os.environ['GITHUB_RUN_ID']})")
+    if os.environ.get("READER_DIAGNOSTICS") == "true":
+        notes = ("Diagnostic build: optional one-session scroll recording from the shelf. "
+                 "Off by default, in memory only. No automatic uploads.\n\n" + notes)
     draft = api(f"{API}/releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
                 "-f", f"name=E-viewer {tag}", "-f", f"body={notes}",
                 "-F", "draft=true", "-F", "prerelease=true")

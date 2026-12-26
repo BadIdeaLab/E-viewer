@@ -39,6 +39,7 @@ export class ContinuousReader {
                 this.apply(this.settings)
         })
         this.#resize.observe(this.root)
+        handlers.trace?.connect(this.root, this.sections)
     }
 
     #ordered() {
@@ -76,6 +77,7 @@ export class ContinuousReader {
         const last = slotAt(this.#slots, y + this.height - 0.01)
         const visible = this.#slots.slice(first, last + 1)
             .filter(s => s.offsetHeight > 0).map(s => +s.dataset.slot)
+        this.handlers.trace?.window(visible, this.#direction)
         return visible.length ? scrollWindow(this.sections, visible, this.#direction) : []
     }
 
@@ -112,6 +114,7 @@ export class ContinuousReader {
     report() {
         if (this.#disposed || this.#navigating) return
         const position = this.#snapshot()
+        this.handlers.trace?.visible(position)
         if (!position) return
         this.#position = position
         const { chapter, range, local } = position
@@ -125,9 +128,13 @@ export class ContinuousReader {
         return cfi
     }
 
-    #setY(y) {
-        if (Math.abs(this.#readingY - y) > 0.5) this.root.scrollTop = y
-        this.#lastY = this.#readingY
+    #setY(y, source) {
+        const raw = this.root.scrollTop
+        const written = Math.abs(Math.max(0, raw) - y) > 0.5
+        if (written) this.root.scrollTop = y
+        const after = this.root.scrollTop
+        this.#lastY = Math.max(0, after)
+        this.handlers.trace?.write(source, raw, y, after, written)
     }
 
     // Save a section-relative anchor, not a DOM reference. A mode switch can
@@ -154,7 +161,7 @@ export class ContinuousReader {
         const height = media.nodeType === 1 ? media.getBoundingClientRect().height : 0
         const offset = bookmark.ratio != null && height > 0
             ? -height * bookmark.ratio : bookmark.offset
-        this.#setY(chapter.top + anchorTop(range) - offset)
+        this.#setY(chapter.top + anchorTop(range) - offset, 'restore')
         this.report()
     }
 
@@ -167,12 +174,15 @@ export class ContinuousReader {
     apply(settings) {
         const old = this.#position
         this.settings = settings
+        this.handlers.trace?.event(this.width == null ? 'layout' :
+            this.width !== this.root.clientWidth || this.height !== this.root.clientHeight ? 'resize' : 'reflow')
         this.width = this.root.clientWidth
         this.height = this.root.clientHeight
         // A reflow invalidates detached measurements. Collapse the TOC reserve
         // before restoring the live anchor, even if its frame is still loading.
         this.#measuredSpacers = new WeakSet()
         if (this.#tocSpacer) {
+            this.handlers.trace?.event('invalid', +this.#tocSpacer.dataset.slot)
             this.#tocSpacer.style.height = '0'
             this.#tocSpacer = null
         }
@@ -183,7 +193,7 @@ export class ContinuousReader {
         }
         if (old && !old.chapter.closed && !this.#navigating) {
             const local = old.range ? anchorTop(old.range) - old.offset : old.local
-            this.#setY(old.chapter.top + local)
+            this.#setY(old.chapter.top + local, 'adjust')
             this.report()
         }
     }
@@ -200,13 +210,14 @@ export class ContinuousReader {
         if (!delta) return
         // Layout *below* the reader must never restore a stale CFI.
         const position = this.#position
-        if (before) this.#setY(y + delta)
+        this.handlers.trace?.event('remeasure', chapter.index, delta, before ? 1 : 0)
+        if (before) this.#setY(y + delta, 'resizeAbove')
         else if (position?.chapter === chapter && position.range) {
             // Compare the same visible line before/after reflow. Preserve
             // any native scroll since the last sample, including momentum.
             const shift = anchorTop(position.range) - position.offset - position.local
             if (Math.abs(shift) > 0.5) {
-                this.#setY(y + shift)
+                this.#setY(y + shift, 'resizeLine')
                 position.local += shift
             }
         }
@@ -223,12 +234,15 @@ export class ContinuousReader {
 
     #evict(chapter) {
         this.#chapters.delete(chapter.index)
+        this.handlers.trace?.untrack(chapter.doc)
+        this.handlers.trace?.event('evict', chapter.index, this.#chapters.size)
         this.#measuredSpacers.add(chapter.slot)
         if (this.#position?.chapter === chapter) this.#position = null
         chapter.destroy()
     }
 
     #discardPrepared() {
+        if (this.#prepared) this.handlers.trace?.event('discard', this.#prepared.index)
         this.#prepared?.destroy()
         this.#prepared = null
     }
@@ -239,12 +253,17 @@ export class ContinuousReader {
         const chapter = new ScrollChapter(this.sections[index], index)
         this.#pending = chapter
         try {
+            this.handlers.trace?.event('prepare', index)
             await chapter.prepare()
             if (generation !== this.#generation || chapter.closed) return
+            this.handlers.trace?.event('prepared', index)
             this.#prepared = chapter
             return chapter
         } finally {
-            if (chapter !== this.#prepared) chapter.destroy()
+            if (chapter !== this.#prepared) {
+                this.handlers.trace?.event(generation !== this.#generation ? 'superseded' : 'discard', index)
+                chapter.destroy()
+            }
             this.#pending = null
         }
     }
@@ -259,6 +278,7 @@ export class ContinuousReader {
         this.#pending = chapter
         const slot = this.#slot(index)
         try {
+            this.handlers.trace?.event('mount', index, this.#chapters.size + 1)
             await chapter.mount(slot)
             if (generation !== this.#generation || chapter.closed) return
             if (chapter.vertical) {
@@ -284,8 +304,11 @@ export class ContinuousReader {
             this.#chapters.set(index, chapter)
             if (slot === this.#tocSpacer) this.#tocSpacer = null
             const delta = chapter.height - reserved
-            if (above && delta && !this.#navigating) this.#setY(y + delta)
+            this.handlers.trace?.event('measure', index, delta, reserved ? 1 : 0, above ? 1 : 0)
+            if (above && delta && !this.#navigating) this.#setY(y + delta, 'insert')
             chapter.show(() => this.#measure(chapter))
+            this.handlers.trace?.watch(chapter)
+            this.handlers.trace?.event('show', index, this.#chapters.size)
             this.#failed.delete(index)
             return chapter
         } finally {
@@ -315,6 +338,7 @@ export class ContinuousReader {
                     return
                 }
                 try {
+                    this.handlers.trace?.event('want', index, this.#direction)
                     if (!await this.#prepare(index, generation)) return
                     const current = this.#wanted()
                     if (index !== current.find(i => !this.#chapters.has(i) && !this.#failed.has(i))) continue
@@ -342,6 +366,7 @@ export class ContinuousReader {
     }
 
     #retry(index, error) {
+        this.handlers.trace?.event('failed', index)
         this.#failed.add(index)
         if (this.#tocSpacer && +this.#tocSpacer.dataset.slot === index)
             this.#measuredSpacers.delete(this.#tocSpacer)
@@ -350,6 +375,7 @@ export class ContinuousReader {
         button.textContent = '↻ ' + (navigator.language.startsWith('zh') ? '重試載入章節' : 'Retry chapter')
         button.style.cssText = 'position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:1'
         button.onclick = () => {
+            this.handlers.trace?.event('retry', index)
             button.remove()
             this.#failed.delete(index)
             this.#schedule()
@@ -361,10 +387,17 @@ export class ContinuousReader {
     // neighbour is a gap, not evidence of where the earlier section belongs.
     #reverseSpacer(index) {
         const previous = adjacent(this.sections, index, -1)
-        if (!this.#chapters.has(previous)) return
+        if (!this.#chapters.has(previous)) {
+            this.handlers.trace?.event('missingPrev')
+            return
+        }
         const earlier = adjacent(this.sections, previous, -1)
-        return this.#slots.find(slot => +slot.dataset.slot === earlier &&
-            this.#measuredSpacers.has(slot) && slot.offsetHeight > 0)
+        const slot = this.#slots.find(s => +s.dataset.slot === earlier)
+        if (!slot || !this.#measuredSpacers.has(slot) || !slot.offsetHeight) {
+            this.handlers.trace?.event(earlier < 0 ? 'noEarlier' : slot ? 'staleSlot' : 'absent')
+            return
+        }
+        return slot
     }
 
     async goTo(target, { fromToc = false } = {}) {
@@ -381,18 +414,23 @@ export class ContinuousReader {
         }
         const { index, anchor } = resolved
         const generation = ++this.#generation
+        const nav = this.handlers.trace?.navigate(index, target, fromToc)
         this.#pending?.destroy()
         this.#discardPrepared()
         this.#navigating = true
         this.#failed.clear()
         this.root.querySelectorAll('button').forEach(b => b.remove())
         return this.#enqueue(async () => {
-            if (generation !== this.#generation) return
+            if (generation !== this.#generation) {
+                this.handlers.trace?.event('stale', index, nav)
+                return
+            }
             try {
                 const wanted = windowIndices(this.sections, index, 1)
                 for (const chapter of this.#ordered())
                     if (!wanted.includes(chapter.index)) this.#evict(chapter)
                 this.#tocSpacer = fromToc ? this.#reverseSpacer(index) : null
+                this.handlers.trace?.event(this.#tocSpacer ? 'reserved' : 'noReserve', index)
                 this.#slots = this.#slots.filter(slot => {
                     if (slot === this.#tocSpacer || this.#chapters.has(+slot.dataset.slot)) return true
                     slot.remove()
@@ -417,8 +455,10 @@ export class ContinuousReader {
                 catch { location = 0 }
                 const offset = typeof location === 'number' ? chapter.height * location
                     : location ? anchorTop(location) - this.settings.marginBlock : 0
-                this.#setY(chapter.top + Math.max(0, offset))
+                this.#setY(chapter.top + Math.max(0, offset), 'position')
+                this.handlers.trace?.event('land', index)
             } finally {
+                if (generation !== this.#generation) this.handlers.trace?.event('stale', index, nav)
                 if (generation === this.#generation) {
                     this.#navigating = false
                     this.report()
@@ -435,6 +475,7 @@ export class ContinuousReader {
     destroy() {
         this.#disposed = true
         this.#generation++
+        this.handlers.trace?.disconnect()
         this.#resize.disconnect()
         cancelAnimationFrame(this.#frame)
         this.#pending?.destroy()

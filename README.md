@@ -71,3 +71,21 @@ If main moved, review and dispatch the new revision. An existing tag or
 draft blocks publication: inspect it before retrying. No automated cleanup
 or overwrite is performed. Confirm the published tag and all four assets
 on the Releases page.
+
+## Optional reading diagnostics
+
+Both workflows leave `reader_diagnostics` off by default. Enable it only for
+a diagnostic build (locally, `--dart-define=EVIEWER_READER_DIAGNOSTICS=true`).
+It exposes a control on the shelf; it does not start recording.
+
+In continuous scrolling mode, try once without recording. Then select
+**Record next reading**, pick a scenario and open the book. Repeat one
+gesture within 60 seconds. After lifting your finger, tap the text to show
+the menu and use the pulse icon to stop and review. Mark what you saw and
+whether you were still touching the screen. Review before copying manually.
+
+The opening events and a bounded window of relative timings, chapter
+relationships and position changes stay in memory. No book content, paths,
+raw reading locators or device identifiers are included. Nothing is uploaded.
+Leaving the reader or backgrounding the app discards the in-app report.
+The system clipboard is separate and is not cleared by the app.

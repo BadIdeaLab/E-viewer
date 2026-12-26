@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { checkReaderGestures } from './library_reader_gesture_checks.mjs'
 import { checkReaderIllustrations } from './library_reader_illustration_checks.mjs'
 import { checkScrollPlates } from './library_reader_plate_checks.mjs'
+import { checkTrace } from './library_reader_trace_checks.mjs'
 import { checkReaderStyle } from './library_reader_style_checks.mjs'
 import { checkContinuousReader } from './library_reader_scroll_checks.mjs'
 
@@ -232,6 +233,7 @@ try {
     assert.deepEqual(await devtools.evaluate('window.__cspViolations'), [])
     if (!userBook && args['--scroll'] === 'true') {
         await checkScrollPlates(devtools, waitFor)
+        await checkTrace(devtools, waitFor)
         assert.deepEqual(await devtools.evaluate('window.__cspViolations'), [])
     }
     assert.ok(!devtools.urls.some(url => /\.wasm(?:\?|$)/.test(url)), 'no WASM fallback should be requested')
