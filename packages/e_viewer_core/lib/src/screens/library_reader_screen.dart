@@ -12,6 +12,7 @@ import '../library_text.dart';
 import '../reader_preferences.dart';
 import '../reader_progress_writer.dart';
 import 'reader_settings_sheet.dart';
+import 'reader_toolbar.dart';
 
 /// A book-scoped WebView with persisted layout and serialized position writes.
 class LibraryReaderScreen extends StatefulWidget {
@@ -414,8 +415,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   }
 
   Widget _buildTopBar() {
-    return Material(
-      elevation: 2,
+    return ReaderToolbar(
+      colors: _preferences.colors,
+      isTop: true,
       child: Row(
         children: <Widget>[
           BackButton(onPressed: _leave),
@@ -452,8 +454,9 @@ class _LibraryReaderScreenState extends State<LibraryReaderScreen>
   }
 
   Widget _buildBottomBar() {
-    return Material(
-      elevation: 2,
+    return ReaderToolbar(
+      colors: _preferences.colors,
+      isTop: false,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         child: Column(

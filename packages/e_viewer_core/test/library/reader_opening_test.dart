@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:e_viewer_core/src/data/library_database.dart';
 import 'package:e_viewer_core/src/data/library_repository.dart';
+import 'package:e_viewer_core/src/reader_diagnostics.dart';
 import 'package:e_viewer_core/src/reader_preferences.dart';
 import 'package:e_viewer_core/src/reader_session.dart';
 import 'package:e_viewer_core/src/screens/library_reader_screen.dart';
@@ -16,6 +17,13 @@ class _Books extends Fake implements LibraryRepository {
 
   @override
   Future<String?> preference(String name) => settings.future;
+
+  final saved = <String>[];
+
+  @override
+  Future<void> savePreference(String name, String value) async {
+    saved.add(value);
+  }
 
   @override
   File file(String relativePath) => File(relativePath);
@@ -97,7 +105,8 @@ void main() {
     pages = [];
   });
 
-  Widget reader() => LibraryReaderScreen(
+  Widget reader({TraceScenario? scenario}) => LibraryReaderScreen(
+    scenario: scenario,
     book: book,
     repository: books,
     createSession: () {
@@ -258,5 +267,219 @@ void main() {
     await tester.pumpAndSettle();
     expect(cover(paper), findsNothing);
     expect(books.positions, isEmpty);
+  });
+
+  group('reader toolbars', () {
+    const brown = ReaderColors(
+      foreground: Color(0xffdad1c5),
+      background: Color(0xff2e2418),
+    );
+    final view = find.byKey(const ValueKey('page'));
+    final title = find.text(book.title);
+    final slider = find.byType(Slider);
+
+    Future<_Page> open(WidgetTester tester, ReaderPreferences prefs) async {
+      books.settings.complete(prefs.encode());
+      await tester.pumpWidget(app());
+      await tester.pump();
+      final page = pages.single;
+      page.emit('ready');
+      page.emit('opened');
+      await tester.pump();
+      return page;
+    }
+
+    void checkBars(WidgetTester tester, Color paper, Color ink) {
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        paper,
+      );
+      for (final label in [title, find.text('40.0%')]) {
+        final surface = tester.widget<Material>(
+          find.ancestor(of: label, matching: find.byType(Material)).first,
+        );
+        expect(surface.color, paper);
+        expect(surface.elevation, 0);
+        final border = surface.shape! as Border;
+        final top = label == title;
+        expect(top ? border.top : border.bottom, BorderSide.none);
+        final divider = top ? border.bottom : border.top;
+        expect(divider.style, BorderStyle.solid);
+        expect(divider.width, 0);
+        expect(divider.color.a, inExclusiveRange(0, 0.25));
+        expect(DefaultTextStyle.of(tester.element(label)).style.color, ink);
+      }
+      for (final icon in [
+        find.byType(BackButtonIcon),
+        find.byIcon(Icons.text_fields),
+        find.byIcon(Icons.list),
+      ]) {
+        expect(IconTheme.of(tester.element(icon)).color, ink);
+      }
+      final progress = SliderTheme.of(tester.element(slider));
+      expect(progress.activeTrackColor, ink);
+      expect(progress.thumbColor, ink);
+      expect(
+        progress.inactiveTrackColor,
+        Color.alphaBlend(ink.withValues(alpha: 0.16), paper),
+      );
+      expect(progress.overlayColor, ink.withValues(alpha: 0.12));
+    }
+
+    for (final theme in ReaderTheme.values) {
+      testWidgets(
+        '${theme.name}: paper and ink follow the book without moving the page',
+        (tester) async {
+          final prefs = ReaderPreferences(
+            activeTheme: theme,
+            customColors: brown,
+          );
+          final page = await open(tester, prefs);
+          final original = tester.getRect(view);
+          page.emit('tap');
+          await tester.pumpAndSettle();
+          checkBars(tester, prefs.colors.background, prefs.colors.foreground);
+          expect(tester.getRect(view), original);
+          page.emit('tap');
+          await tester.pumpAndSettle();
+          expect(slider, findsNothing);
+          expect(title, findsNothing);
+          expect(tester.getRect(view), original);
+          expect(page.commands.single, contains('reader.open'));
+          expect(books.positions, isEmpty);
+        },
+      );
+    }
+
+    for (final (paper, ink) in [
+      (Colors.black, Colors.white),
+      (Colors.white, Colors.black),
+    ]) {
+      testWidgets('low contrast on $paper changes controls only', (
+        tester,
+      ) async {
+        final prefs = ReaderPreferences(
+          activeTheme: ReaderTheme.custom,
+          customColors: ReaderColors(foreground: paper, background: paper),
+        );
+        final page = await open(tester, prefs);
+        page.emit('tap');
+        await tester.pumpAndSettle();
+        checkBars(tester, paper, ink);
+        expect(page.commands.single, contains(jsonEncode(prefs.webSettings)));
+        expect(books.saved, isEmpty);
+      });
+    }
+
+    testWidgets('safe insets, chapter and optional controls on a light host', (
+      tester,
+    ) async {
+      books.settings.complete(
+        ReaderPreferences(
+          activeTheme: ReaderTheme.custom,
+          customColors: brown,
+        ).encode(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(800, 600),
+              padding: EdgeInsets.only(top: 44, bottom: 24),
+            ),
+            child: reader(scenario: TraceScenario.resume),
+          ),
+        ),
+      );
+      await tester.pump();
+      final page = pages.single;
+      page.emit('ready');
+      page.emit('opened');
+      page.send(
+        jsonEncode({
+          'type': 'relocate',
+          'fraction': 0.5,
+          'chapter': 'Chapter 2',
+          'cfi': 'second',
+        }),
+      );
+      page.emit('tap');
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.getRect(view), const Rect.fromLTRB(0, 44, 800, 576));
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        brown.background,
+      );
+      final chapter = find.text('50.0% · Chapter 2');
+      expect(
+        DefaultTextStyle.of(tester.element(chapter)).style.color,
+        brown.foreground,
+      );
+      for (final icon in [Icons.monitor_heart, Icons.monitor_heart_outlined]) {
+        final control = find.byIcon(icon);
+        if (readerDiagnostics) {
+          expect(IconTheme.of(tester.element(control)).color, brown.foreground);
+        } else {
+          expect(control, findsNothing);
+        }
+      }
+    });
+
+    testWidgets('narrow reader seeks only after the slider is released', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(340, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final page = await open(
+        tester,
+        ReaderPreferences(activeTheme: ReaderTheme.sepia),
+      );
+      page.emit('tap');
+      await tester.pumpAndSettle();
+      final gesture = await tester.startGesture(tester.getCenter(slider));
+      await gesture.moveBy(const Offset(60, 0));
+      await tester.pump();
+      expect(tester.widget<Slider>(slider).value, greaterThan(.4));
+      expect(page.commands, hasLength(1));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(page.commands, hasLength(2));
+      expect(page.commands.last, startsWith('window.reader.goToFraction('));
+    });
+
+    for (final action in ['Cancel', 'Done']) {
+      testWidgets('$action restores both bars with the effective palette', (
+        tester,
+      ) async {
+        final page = await open(
+          tester,
+          ReaderPreferences(activeTheme: ReaderTheme.dark),
+        );
+        page.emit('tap');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.text_fields));
+        await tester.pumpAndSettle();
+        expect(title, findsNothing);
+        final choice = find.text('Paper').first;
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(page.commands.last, contains('reader.preview'));
+        await tester.tap(find.text(action));
+        await tester.pumpAndSettle();
+        expect(page.commands.last, contains('reader.finishPreview'));
+        expect(title, findsNothing);
+        page.send(
+          jsonEncode({'type': 'previewFinished', 'request': 1, 'ok': true}),
+        );
+        await tester.pumpAndSettle();
+        final saved = action == 'Done';
+        final colors = (saved ? ReaderTheme.sepia : ReaderTheme.dark).defaults;
+        checkBars(tester, colors.background, colors.foreground);
+        expect(books.saved, hasLength(saved ? 1 : 0));
+        expect(books.positions, isEmpty);
+      });
+    }
   });
 }
